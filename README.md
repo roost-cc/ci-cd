@@ -364,7 +364,7 @@ opens no bug.
   non-zero, the stage still passes if at least one testcase failed and every
   failed testcase is on the quarantine list. Each of them goes in `gate.json`
   `quarantined` with its `bug`. A non-zero exit with no failed testcase (a
-  crash, a timeout, no report) is a failure. A quarantined test runs, and its
+  crash, a timeout, no report or one that is not valid XML) is a failure. A quarantined test runs, and its
   coverage counts.
 - **Retry, full mode only.** In the full mode, a test stage that failed runs
   once more, and the rerun decides the stage, again with the quarantine rule.

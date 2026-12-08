@@ -8,6 +8,8 @@
 #   pytest       only the quarantined tests.test_net::test_timeout fails, in
 #                pytest's shape (no file attribute, a lone testsuite root)
 #   crash        exits 1 with a report that has no testcase
+#   truncated    exits 1 with a cut-off report while $RETRY_MARKER is missing,
+#                and makes it; then passes
 # The node cases write node --test's shape: an absolute file attribute.
 set -eu
 mkdir -p reports
@@ -62,5 +64,14 @@ EOF
   crash)
     printf '<testsuites/>\n' >reports/unit.xml
     exit 1
+    ;;
+  truncated)
+    if [ -e "${RETRY_MARKER:?}" ]; then
+      node_report pass pass
+    else
+      : >"$RETRY_MARKER"
+      printf '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n<testsuite name="math">\n<testcase name="adds"' >reports/unit.xml
+      exit 1
+    fi
     ;;
 esac

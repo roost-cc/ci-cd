@@ -2351,6 +2351,14 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_code 1 "a crash with no failed testcase"
   assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.flakes.length === 0"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: its commands failed, and its JUnit report names no failed test'
+  # A run killed while it wrote its report still gets its rerun, which decides.
+  retry_gate truncated --mode full
+  assert_code 0 "a cut-off report, then a passing rerun"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === true && r.flakes.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed; running it once more'
+  assert_contains "$STAGES_DIR/retry.out" 'is not valid XML'
+  assert_contains "$RETRY_REPORTS/junit.first.xml" '<testcase name="adds"'
 
   # The fast mode never reruns: the flaky test fails it. The quarantine rule holds.
   retry_gate flaky --mode fast
