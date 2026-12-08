@@ -9,8 +9,10 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 GIT_CEILING_DIRECTORIES=$(CDPATH= cd -- "$ROOT/tests" && pwd -P)
 export GIT_CEILING_DIRECTORIES
 # This suite runs in ci-cd's own pre-push hook, which sets these. A failing gate
-# must not find this clone through them and write a record into its .git.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF
+# must not find this clone through them and write a record into its .git. A
+# gate that runs this suite as a stage sets CI_ARTIFACTS_DIR: the suite's gates
+# must not write their reports there.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF PRE_COMMIT_FROM_REF CI_ARTIFACTS_DIR
 
 TMP_ROOT=${TMPDIR:-/tmp}/ci-cd-tests.$$
 ARTIFACTS_DIR="$TMP_ROOT/artifacts"
