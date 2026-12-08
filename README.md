@@ -398,7 +398,8 @@ opens no bug.
   once more, and the rerun decides the stage, again with the quarantine rule.
   The first run's report stays as `<stage>/junit.first.xml`. Each test that
   failed in the first run and passed in the rerun is a flake: it goes in
-  `gate.json` `flakes` with its stage. A quarantined test is never a flake,
+  `gate.json` `flakes` with its stage. When two testcases share one test ID,
+  the ID is no flake while one of them still fails in the rerun. A quarantined test is never a flake,
   because its bug is already on the list. The fast mode never reruns a stage.
 - **What quarantine cannot see.** The quarantine rule trusts the JUnit report
   to name every failure. Some failures name no failed testcase: with
