@@ -182,7 +182,8 @@ Every v1 key keeps its meaning, with these changes:
 - `actions` may not hold `lint`, `typecheck` or `test`, and the top-level
   `vulns` block moves to `stages.vulns`.
 - `promotion` and `quarantine` are required. `quarantine` is the path of the
-  repo's quarantine list, relative to the repo root. The list has its own
+  repo's quarantine list, relative to the directory of `.ci-cd.json` (the repo
+  root, when `.ci-cd.json` is there). The list has its own
   schema,
   [`schema/ci-cd-quarantine.schema.json`](schema/ci-cd-quarantine.schema.json):
   each quarantined test names its `id` and its `bug`.
@@ -375,7 +376,8 @@ a quarantined test from a real failure. `ci-cd` only reports the tests; it
 opens no bug.
 
 - **Test ID.** Each JUnit `testcase` has the ID `<where>::<name>`. `<where>`
-  is the testcase's `file` attribute, made relative to the repo root, when it
+  is the testcase's `file` attribute, made relative to the directory of
+  `.ci-cd.json` (the repo root, when `.ci-cd.json` is there), when it
   has one (`node --test` writes an absolute path; a relative one is taken from
   the stage's working directory, and symlinks are resolved first). Else it is the `classname`
   attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`

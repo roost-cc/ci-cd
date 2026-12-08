@@ -94,7 +94,7 @@
         "quarantine": {
           "type": "string",
           "minLength": 1,
-          "description": "The path of the repo's quarantine list (schema/ci-cd-quarantine.schema.json), relative to the repo root."
+          "description": "The path of the repo's quarantine list (schema/ci-cd-quarantine.schema.json), relative to the directory of .ci-cd.json (the repo root, when .ci-cd.json is there)."
         },
         "vulns": {
           "description": "version 2 declares vulns as stages.vulns",
