@@ -376,7 +376,8 @@ opens no bug.
   has one (`node --test` writes an absolute path). Else it is the `classname`
   attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`
   or `tests.test_net::test_timeout`. A testcase failed when it has a `failure`
-  or an `error` child.
+  or an `error` child and no `skipped` child. `node --test` writes a failing
+  `todo` test with both `skipped` and `failure`, and does not fail on it.
 - **Quarantine.** A test stage passes when its commands exit 0. When they exit
   non-zero, the stage still passes if the last command was the one that failed
   (so every command ran), both reports were collected, at least one testcase

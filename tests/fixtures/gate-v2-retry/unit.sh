@@ -40,6 +40,8 @@ node_report() {
     printf '</testsuite>\n'
     testcase top pass
     printf '<testcase name="later" classname="test" file="%s"><skipped type="skipped" message="true"/></testcase>\n' "$file"
+    # A failing todo test: node --test writes skipped and failure, and does not fail on it.
+    printf '<testcase name="someday" classname="test" file="%s"><skipped type="todo" message="not yet"/><failure type="testCodeFailure" message="1 == 2">AssertionError</failure></testcase>\n' "$file"
     printf '</testsuites>\n'
   } >reports/unit.xml
   [ "$1" = pass ] && [ "$2" = pass ]

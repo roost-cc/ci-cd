@@ -2438,8 +2438,8 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }]) && r.quarantined.length === 0"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed; running it once more'
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: flaky test, failed and then passed: test/math.test.js::adds'
-  assert_contains "$RETRY_REPORTS/junit.first.xml" '<failure'
-  assert_not_contains '<failure' "$RETRY_REPORTS/junit.xml"
+  rg --quiet 'name="adds".*<failure' "$RETRY_REPORTS/junit.first.xml" || fail "junit.first.xml must hold the failed adds"
+  assert_not_contains 'name="adds".*<failure' "$RETRY_REPORTS/junit.xml"
 
   # A test that fails twice fails the stage; it is no flake.
   retry_gate broken --mode full
@@ -2462,6 +2462,8 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === false && r.stages[3].exit_code === 1"
   assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }])"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: quarantined test failed, ignored: test/math.test.js::slow network (BUG-7)'
+  # The report's failing todo test "someday" (skipped and failure) is no failure.
+  assert_not_contains 'someday' "$STAGES_DIR/retry.out"
   # A pytest report: no file attribute, so the ID takes the classname.
   retry_gate pytest --mode full
   assert_code 0 "a failing quarantined test in a pytest report"
