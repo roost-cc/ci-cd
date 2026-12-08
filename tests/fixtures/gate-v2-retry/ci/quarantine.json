@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "tests": [
+    { "id": "test/math.test.js::slow network", "bug": "BUG-7" },
+    { "id": "tests.test_net::test_timeout", "bug": "BUG-8" }
+  ]
+}

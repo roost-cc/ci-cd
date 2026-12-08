@@ -301,7 +301,8 @@ set, else `<git-common-dir>/ci-cd/gate/<commit>/`, beside the check records.
 `gate` empties it when a run starts. Without either (not a git checkout and no
 `CI_ARTIFACTS_DIR`), a version 2 `gate` fails before it runs a stage.
 
-Every version 2 run, pass or fail, writes the gate result `gate.json` there.
+Every version 2 run that starts its stages, pass or fail, writes the gate
+result `gate.json` there.
 Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
 
 ```json
@@ -336,6 +337,9 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   that the stage's commands, or its built-in check, ended with: a stage that
   fails for a missing report has `exit_code` 0.
 - `over_budget` is a boolean in fast mode and `null` in full mode.
+- `reran` says whether a failed test stage ran a second time; `flakes` and
+  `quarantined` list tests by stage and test ID. See
+  [Retry and quarantine](#retry-and-quarantine).
 - `coverage` is `{ "changed_lines", "threshold", "total", "floor" }`: the two
   figures of the `coverage` stage and their limits, when it got them.
 - `vulns` is the `ci-cd-vulns/v1` report of the `vulns` stage when it ran.
@@ -343,6 +347,45 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
 
 The check record keeps its shape (see [Checking One Commit](#checking-one-commit)):
 `steps` names the stages that started.
+
+### Retry and quarantine
+
+`gate` reads the JUnit report of a test stage that failed, to tell a flaky or
+a quarantined test from a real failure. `ci-cd` only reports the tests; it
+opens no bug.
+
+- **Test ID.** Each JUnit `testcase` has the ID `<where>::<name>`. `<where>`
+  is the testcase's `file` attribute, made relative to the repo root, when it
+  has one (`node --test` writes an absolute path). Else it is the `classname`
+  attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`
+  or `tests.test_net::test_timeout`. A testcase failed when it has a `failure`
+  or an `error` child.
+- **Quarantine.** A test stage passes when its commands exit 0. When they exit
+  non-zero, the stage still passes if at least one testcase failed and every
+  failed testcase is on the quarantine list. Each of them goes in `gate.json`
+  `quarantined` with its `bug`. A non-zero exit with no failed testcase (a
+  crash, a timeout, no report) is a failure. A quarantined test runs, and its
+  coverage counts.
+- **Retry, full mode only.** In the full mode, a test stage that failed runs
+  once more, and the rerun decides the stage, again with the quarantine rule.
+  The first run's report stays as `<stage>/junit.first.xml`. Each test that
+  failed in the first run and passed in the rerun is a flake: it goes in
+  `gate.json` `flakes` with its stage. A quarantined test is never a flake,
+  because its bug is already on the list. The fast mode never reruns a stage.
+
+`gate` reads the quarantine list (`.ci-cd.json` `quarantine`) once per run and
+checks it against
+[`schema/ci-cd-quarantine.schema.json`](schema/ci-cd-quarantine.schema.json):
+
+```json
+{
+  "version": 1,
+  "tests": [{ "id": "test/math.test.js::slow network", "bug": "BUG-7" }]
+}
+```
+
+A missing or invalid list fails the run before any stage starts, with the
+schema's message, and the run writes no `gate.json`.
 
 ## Commands
 

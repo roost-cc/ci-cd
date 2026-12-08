@@ -1,0 +1,66 @@
+#!/bin/sh
+# The unit stage of the retry cases. RETRY_CASE picks the outcome; it writes
+# reports/unit.xml and reports/unit.lcov and exits 1 when a test failed.
+#   flaky        "adds" fails while the file $RETRY_MARKER is missing, and makes it
+#   broken       "adds" always fails
+#   quarantined  only the quarantined "slow network" fails
+#   mixed        "slow network" and "adds" fail
+#   pytest       only the quarantined tests.test_net::test_timeout fails, in
+#                pytest's shape (no file attribute, a lone testsuite root)
+#   crash        exits 1 with a report that has no testcase
+# The node cases write node --test's shape: an absolute file attribute.
+set -eu
+mkdir -p reports
+printf 'end_of_record\n' >reports/unit.lcov
+file="$PWD/test/math.test.js"
+
+testcase() {
+  if [ "$2" = fail ]; then
+    printf '<testcase name="%s" classname="test" file="%s" failure="1 == 2"><failure type="testCodeFailure" message="1 == 2">AssertionError</failure></testcase>\n' "$1" "$file"
+  else
+    printf '<testcase name="%s" classname="test" file="%s"/>\n' "$1" "$file"
+  fi
+}
+
+# node --test writes a suite's testcases inside a nested testsuite, and a
+# top-level test's testcase straight under testsuites.
+node_report() {
+  {
+    printf '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n<testsuite name="math">\n'
+    testcase adds "$1"
+    testcase 'slow network' "$2"
+    printf '</testsuite>\n'
+    testcase top pass
+    printf '<testcase name="later" classname="test" file="%s"><skipped type="skipped" message="true"/></testcase>\n' "$file"
+    printf '</testsuites>\n'
+  } >reports/unit.xml
+  [ "$1" = pass ] && [ "$2" = pass ]
+}
+
+case "${RETRY_CASE:?}" in
+  flaky)
+    if [ -e "${RETRY_MARKER:?}" ]; then
+      node_report pass pass
+    else
+      : >"$RETRY_MARKER"
+      node_report fail pass
+    fi
+    ;;
+  broken) node_report fail pass ;;
+  quarantined) node_report pass fail ;;
+  mixed) node_report fail fail ;;
+  pytest)
+    cat >reports/unit.xml <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="pytest" tests="2" failures="1">
+<testcase classname="tests.test_net" name="test_connect" time="0.01"/>
+<testcase classname="tests.test_net" name="test_timeout" time="0.02"><failure message="timed out">TimeoutError</failure></testcase>
+</testsuite>
+EOF
+    exit 1
+    ;;
+  crash)
+    printf '<testsuites/>\n' >reports/unit.xml
+    exit 1
+    ;;
+esac

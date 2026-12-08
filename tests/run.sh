@@ -2293,6 +2293,89 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       fail "the over-budget line is missing: $(cat "$STAGES_DIR/fast.out")"
   ) || exit 1
 
+  # Retry and quarantine. RETRY_CASE picks the unit stage's outcome; see
+  # tests/fixtures/gate-v2-retry/unit.sh. Each case starts without the marker
+  # file of the flaky test, so the flaky test fails on its first run.
+  v2_repo retry gate-v2-retry
+  RETRY_MARKER="$STAGES_DIR/retry-marker"
+  export RETRY_MARKER
+  retry_gate() {
+    RETRY_CASE=$1
+    export RETRY_CASE
+    shift
+    rm -f "$RETRY_MARKER"
+    v2_gate retry "$@"
+    RETRY_REPORTS=$(dirname "$RESULT")/unit
+  }
+  # A test that fails once and then passes: the stage passes on its rerun, and
+  # the test is a flake. The first run's report stays as junit.first.xml.
+  retry_gate flaky --mode full
+  assert_code 0 "a test that fails once and then passes"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.verdict === 'pass' && r.stages[3].status === 'pass' && r.stages[3].reran === true && r.stages[3].exit_code === 0"
+  assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }]) && r.quarantined.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed; running it once more'
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: flaky test, failed and then passed: test/math.test.js::adds'
+  assert_contains "$RETRY_REPORTS/junit.first.xml" '<failure'
+  assert_not_contains '<failure' "$RETRY_REPORTS/junit.xml"
+
+  # A test that fails twice fails the stage; it is no flake.
+  retry_gate broken --mode full
+  assert_code 1 "a test that fails twice"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.verdict === 'fail' && r.stages[3].status === 'fail' && r.stages[3].reran === true && r.stages[3].exit_code === 1"
+  assert_json "$RESULT" "r.flakes.length === 0 && r.quarantined.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed tests: test/math.test.js::adds'
+  assert_file_exists "$RETRY_REPORTS/junit.first.xml"
+
+  # A failing quarantined test does not fail the stage, which does not rerun.
+  retry_gate quarantined --mode full
+  assert_code 0 "a failing quarantined test"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === false && r.stages[3].exit_code === 1"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }])"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: quarantined test failed, ignored: test/math.test.js::slow network (BUG-7)'
+  # A pytest report: no file attribute, so the ID takes the classname.
+  retry_gate pytest --mode full
+  assert_code 0 "a failing quarantined test in a pytest report"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
+  # A failing test that is not on the list still fails the stage.
+  retry_gate mixed --mode full
+  assert_code 1 "a failing test beside a quarantined one"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.quarantined.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed tests: test/math.test.js::adds'
+  assert_not_contains 'failed tests: .*slow network' "$STAGES_DIR/retry.out"
+
+  # A non-zero exit with no failed testcase in the report fails the stage.
+  retry_gate crash --mode full
+  assert_code 1 "a crash with no failed testcase"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.flakes.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: its commands failed, and its JUnit report names no failed test'
+
+  # The fast mode never reruns: the flaky test fails it. The quarantine rule holds.
+  retry_gate flaky --mode fast
+  assert_code 1 "a fast check with a flaky test"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.flakes.length === 0"
+  assert_not_contains 'running it once more' "$STAGES_DIR/retry.out"
+  test ! -e "$RETRY_REPORTS/junit.first.xml" || fail "the fast mode keeps no first report"
+  retry_gate quarantined --mode fast
+  assert_code 0 "a fast check with a failing quarantined test"
+  assert_json "$RESULT" "r.quarantined.length === 1"
+
+  # An invalid quarantine list fails the run with the schema's message, before any stage.
+  printf '{ "version": 1, "tests": [{ "id": "test/math.test.js::adds" }] }\n' >|"$STAGES_DIR/retry/ci/quarantine.json"
+  retry_gate quarantined --mode full
+  assert_code 1 "an invalid quarantine list"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: the quarantine list ci/quarantine.json is invalid:'
+  assert_contains "$STAGES_DIR/retry.out" '- tests[0].bug: is required'
+  assert_not_contains 'ci-cd: stage ' "$STAGES_DIR/retry.out"
+  rm "$STAGES_DIR/retry/ci/quarantine.json"
+  retry_gate quarantined --mode full
+  assert_code 1 "a missing quarantine list"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: cannot read the quarantine list ci/quarantine.json: '
+  git -C "$STAGES_DIR/retry" checkout -q -- ci/quarantine.json
+
   # The options.
   "$ROOT/bin/ci" help >"$STAGES_DIR/help.out"
   assert_contains "$STAGES_DIR/help.out" "bin/ci gate [--mode full|fast] [--budget-seconds <n>]"
