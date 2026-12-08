@@ -2133,6 +2133,18 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_gate_schema "$CI_ARTIFACTS_DIR/gate/gate.json"
     assert_file_exists "$CI_ARTIFACTS_DIR/gate/integration/coverage.lcov"
   ) || exit 1
+  # The published reports directory follows the umask, in both places, so
+  # another user (an artifact upload) can read it.
+  (
+    umask 002
+    v2_gate full --mode full
+    test "$(stat -c %a "$(dirname "$RESULT")")" = 775 ||
+      fail "the reports directory must follow the umask: $(stat -c %a "$(dirname "$RESULT")")"
+    export CI_ARTIFACTS_DIR="$STAGES_DIR/artifacts-umask"
+    v2_gate full --mode full
+    test "$(stat -c %a "$CI_ARTIFACTS_DIR/gate")" = 775 ||
+      fail "\$CI_ARTIFACTS_DIR/gate must follow the umask: $(stat -c %a "$CI_ARTIFACTS_DIR/gate")"
+  ) || exit 1
   # Without git and CI_ARTIFACTS_DIR, there is no place for the reports.
   if "$ROOT/bin/ci" gate --working-directory "$ROOT/tests/fixtures/gate-v2-full" >"$STAGES_DIR/no-place.out" 2>&1; then
     fail "a version 2 gate without a place for its reports must fail"
