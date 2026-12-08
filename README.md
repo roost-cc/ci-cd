@@ -398,6 +398,14 @@ opens no bug.
   failed in the first run and passed in the rerun is a flake: it goes in
   `gate.json` `flakes` with its stage. A quarantined test is never a flake,
   because its bug is already on the list. The fast mode never reruns a stage.
+- **What quarantine cannot see.** The quarantine rule trusts the JUnit report
+  to name every failure. Some failures name no failed testcase: with
+  `node --test`, a suite `after` hook that fails, or a parent test that fails
+  after its subtests pass. A suite-level `error` element, which `gate` does not
+  read, and a check that is not a test in the same command as the tests are
+  the same. When such a failure comes with a failing quarantined test, the
+  stage passes. Run other checks in a command of their own, and keep the
+  quarantine list short.
 
 `gate` reads the quarantine list (`.ci-cd.json` `quarantine`) once per run and
 checks it against
