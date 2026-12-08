@@ -244,6 +244,8 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses mixed-coverage-formats 'stages: all test stages write one coverage format'
   # A command, a script, a skip reason or a name of spaces and line breaks is blank.
   refuses stage-blank-command 'stages.lint.commands[0]: must not be blank'
+  refuses stage-blank-required-tool 'stages.lint.required_tools[0]: must not be blank'
+  refuses stage-blank-required-env 'stages.lint.required_env[0]: must not be blank'
   refuses stage-blank-command-object 'stages.lint.commands[0].command: must not be blank'
   refuses stage-blank-helper-script 'stages.lint.helpers.node[0].script: must not be blank'
   refuses stage-blank-skip 'stages.lint.skip: must not be blank'

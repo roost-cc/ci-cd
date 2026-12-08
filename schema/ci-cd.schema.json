@@ -409,7 +409,7 @@
         },
         "required_env": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "$ref": "#/$defs/text" }
         },
         "working_directory": { "type": "string" },
         "sbom_source": { "type": "string" },
@@ -433,7 +433,7 @@
         },
         "required_tools": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "$ref": "#/$defs/text" }
         },
         "skip_if_missing": { "type": "boolean" },
         "target_required": { "type": "boolean" },
