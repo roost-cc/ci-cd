@@ -2538,9 +2538,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   # A testcase with a failure or an error child and a skipped child that is not
   # of type todo counts as failed, so quarantine does not pass the stage. The
   # pytest shapes and "skip then hook" make their runner exit 1; "skip then
-  # throw" does not (node exits 0), and the gate fails it anyway.
+  # throw" and "skip then after" do not (node exits 0), and the gate fails them
+  # anyway.
   for skipped in 'skipped-hook-failed test/math.test.js::skip then hook' \
     'skipped-throw test/math.test.js::skip then throw' \
+    'skipped-after test/math.test.js::skip then after' \
     'skipped-error tests.test_db::test_cleanup' \
     'failure-skipped tests.test_db::test_rollback'; do
     retry_gate "${skipped%% *}" --mode full

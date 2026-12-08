@@ -24,6 +24,10 @@
 #                the quarantined "slow network" fails, and so does "skip then
 #                throw": t.skip(), then the test body throws (node --test exits
 #                0 for it, but the gate counts it as failed)
+#   skipped-after
+#                the quarantined "slow network" fails, and so does "skip then
+#                after": t.skip(), then its t.after hook throws (node --test
+#                exits 0 for it, but the gate counts it as failed)
 #   skipped-error
 #                the quarantined tests.test_net::test_timeout fails, and so does
 #                tests.test_db::test_cleanup: pytest.skip(), then its fixture
@@ -71,6 +75,9 @@ node_report() {
       skip-then-throw)
         printf '<testcase name="skip then throw" classname="test" file="%s" failure="body"><skipped type="skipped" message="x"/><failure type="testCodeFailure" message="body">Error</failure></testcase>\n' "$file"
         ;;
+      skip-then-after)
+        printf '<testcase name="skip then after" classname="test" file="%s" failure="failed running after hook"><skipped type="skipped" message="x"/><failure type="hookFailed" message="failed running after hook">Error</failure></testcase>\n' "$file"
+        ;;
     esac
     printf '</testsuites>\n'
   } >reports/unit.xml
@@ -114,6 +121,7 @@ EOF
     ;;
   skipped-hook-failed) node_report pass fail skip-then-hook ;;
   skipped-throw) node_report pass fail skip-then-throw ;;
+  skipped-after) node_report pass fail skip-then-after ;;
   failure-skipped)
     cat >reports/unit.xml <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
