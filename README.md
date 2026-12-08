@@ -382,9 +382,14 @@ opens no bug.
   the stage's working directory, and symlinks are resolved first). Else it is the `classname`
   attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`
   or `tests.test_net::test_timeout`. Character references in the attributes,
-  such as `&#39;` or `&#10;`, are decoded first. A testcase failed when it has a `failure`
-  or an `error` child and no `skipped` child. `node --test` writes a failing
-  `todo` test with both `skipped` and `failure`, and does not fail on it.
+  such as `&#39;` or `&#10;`, are decoded first. A testcase failed when it
+  made its runner exit non-zero: it has an `error` child, or a `failure`
+  child and no `skipped` child, or a `failure` of type `hookFailed` beside a
+  `skipped` child that is not of type `todo`. So pytest's skipped test whose
+  fixture teardown raises (`skipped` and `error`) failed, and so did a
+  `node --test` test that calls `t.skip()` and whose `afterEach` hook throws.
+  `node --test` does not fail on a failing `todo` test, or on a test that
+  calls `t.skip()` and then throws: each has `skipped` and a `testCodeFailure`.
 - **Quarantine.** A test stage passes when its commands exit 0. When they exit
   non-zero, the stage still passes if the last command was the one that failed
   (so every command ran), both reports were collected, at least one testcase
