@@ -535,7 +535,10 @@ example `.git/ci-cd/checks/<commit>.json` in an ordinary clone:
   and write a `fail` record. An unknown commit exits non-zero and writes no
   record.
 - An interrupted check (`SIGINT`, `SIGTERM` or `SIGHUP`) removes its worktree
-  and writes no record. An older record of the same commit stays.
+  and writes no record. An older record of the same commit stays. After the
+  signal, no further command, stage or rerun starts, also when the stopped
+  step exits 0 or leaves a process in the background. An interrupted `gate`
+  does the same.
 
 Linked worktrees of a clone share its git common directory, so a check run
 from one worktree is found from every other. A check can take minutes: start

@@ -2381,6 +2381,40 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       fail "the over-budget line is missing: $(cat "$STAGES_DIR/fast.out")"
   ) || exit 1
 
+  # An interrupted v2 gate starts no further stage or command. $1 is the first
+  # command of lint: one whose background child keeps the pipes open, and one
+  # that traps the signal and exits 0. Its next command and the typecheck
+  # stage would leave a mark.
+  v2_repo stop gate-v2-fast
+  STOP_MARKS="$STAGES_DIR/stop-marks"
+  mkdir -p "$STOP_MARKS"
+  export STOP_MARKS
+  interrupted_gate() {
+    STOP_LINT=$1
+    export STOP_LINT
+    edit_config stop 'c.stages.lint.commands = [process.env.STOP_LINT, "touch \"$STOP_MARKS/next-command-ran\""];
+      c.stages.typecheck.commands = ["touch \"$STOP_MARKS/later-stage-ran\""]'
+    "$ROOT/bin/ci" gate --mode full --working-directory "$STAGES_DIR/stop" >|"$STAGES_DIR/stop.out" 2>&1 &
+    stop_pid=$!
+    tries=0
+    until grep -q '^step-started$' "$STAGES_DIR/stop.out"; do
+      tries=$((tries + 1))
+      test "$tries" -lt 100 || fail "the lint step did not start: $(cat "$STAGES_DIR/stop.out")"
+      sleep 0.1
+    done
+    kill -TERM "$stop_pid"
+    set +e
+    wait "$stop_pid"
+    stop_code=$?
+    set -e
+    test "$stop_code" -eq 143 || fail "an interrupted gate must exit 143, got $stop_code: $(cat "$STAGES_DIR/stop.out")"
+    sleep 1
+    test ! -e "$STOP_MARKS/next-command-ran" || fail "an interrupted gate ran the next command: $1"
+    test ! -e "$STOP_MARKS/later-stage-ran" || fail "an interrupted gate started a later stage: $1"
+  }
+  interrupted_gate "(trap '' TERM; printf 'step-%s\\n' started; sleep 2) & sleep 30"
+  interrupted_gate "trap 'exit 0' TERM; printf 'step-%s\\n' started; sleep 30 & wait"
+
   # Retry and quarantine. RETRY_CASE picks the unit stage's outcome; see
   # tests/fixtures/gate-v2-retry/unit.sh. Each case starts without the marker
   # file of the flaky test, so the flaky test fails on its first run.
