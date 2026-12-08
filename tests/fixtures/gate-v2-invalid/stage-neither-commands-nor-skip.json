@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "project": {
+    "name": "gate-v2-invalid"
+  },
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "skip": "not under test"
+    },
+    "lint": {},
+    "typecheck": {
+      "skip": "not under test"
+    },
+    "unit": {
+      "skip": "not under test"
+    },
+    "integration": {
+      "skip": "not under test"
+    },
+    "e2e": {
+      "skip": "not under test"
+    },
+    "coverage": {
+      "skip": "not under test"
+    },
+    "vulns": {
+      "skip": "not under test"
+    }
+  }
+}

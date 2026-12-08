@@ -94,9 +94,10 @@ profile; it must not silently decide how an application deploys — no built-in
 profile contributes a `deploy`, `stack`, or `release` action, so those remain
 explicit-config-only.
 
-The v1 schema lives at `schema/ci-cd.schema.json`. It supports:
+The schema of both versions lives at `schema/ci-cd.schema.json`. Version 1
+supports:
 
-- `version`: currently `1`.
+- `version`: `1`. For `2`, see [Contract v2](#contract-v2).
 - `project.name`: human-readable project name for logs.
 - `languages[]`: optional declared helper languages: `node`, `typescript`,
   `python`, and `go`.
@@ -122,7 +123,7 @@ The v1 schema lives at `schema/ci-cd.schema.json`. It supports:
 - `vulns`: optional; opts `bin/ci gate` into the lockfile vulnerability scan.
   `vulns.fail_on` (`critical`, `high`, `medium` or `low`; default `high`)
   sets the threshold. See [Vulnerability Scan](#vulnerability-scan).
-- `promotion`: optional; `pre-push-gate` or `check-record`. See
+- `promotion`: optional; `pre-push-gate`, `check-record` or `queue`. See
   [Promotion](#promotion-the-gate-or-the-check-record).
 
 Action precedence is:
@@ -151,6 +152,75 @@ code yet and start running for real the moment a marker file like
 `package.json`, `pyproject.toml`, or `go.mod` appears. Explicit-configuration
 failures stay hard errors: a typo'd `use_toolchains` name or a resolved action
 with missing tools never silently passes a gate.
+
+## Contract v2
+
+A `.ci-cd.json` with `"version": 2` declares the gate contract: the eight
+stages of the gate, in the order they run. `bin/ci` checks the file against
+`$defs/config-v2` of [`schema/ci-cd.schema.json`](schema/ci-cd.schema.json)
+with ajv, and prints each error with the path at fault. The schema is the one
+statement of the v2 rules. A version 1 file keeps its own checks.
+
+Every v1 key keeps its meaning, with these changes:
+
+- `stages` declares the eight stages `setup`, `lint`, `typecheck`, `unit`,
+  `integration`, `e2e`, `coverage` and `vulns`. Each one is
+  `{ "skip": "<reason>" }` and nothing else, or its settings.
+- `setup`, `lint`, `typecheck`, `unit`, `integration` and `e2e` run commands:
+  they take the fields of an action (`commands`, `helpers`, `env`,
+  `working_directory`, `required_tools`, `required_env`). `setup` also names
+  its `lockfiles`, the files whose change makes the fast check run it. The test
+  stages `unit`, `integration` and `e2e` also name their `reports`: `junit`
+  and `coverage`, paths relative to the stage's working directory. All test
+  stages write one coverage format, LCOV (`.lcov`, `.info`) or Cobertura
+  (`.xml`).
+- `coverage` and `vulns` are built in: they take settings, not commands.
+  `coverage` sets `changed_lines` and `floor` (percentages, 0 to 100) and
+  `exclude` (globs, may be empty). `vulns` sets `fail_on`.
+- `actions` may not hold `lint`, `typecheck` or `test`, and the top-level
+  `vulns` block moves to `stages.vulns`.
+- `promotion` and `quarantine` are required. `quarantine` is the path of the
+  repo's quarantine list, relative to the repo root. The list has its own
+  schema,
+  [`schema/ci-cd-quarantine.schema.json`](schema/ci-cd-quarantine.schema.json):
+  each quarantined test names its `id` and its `bug`.
+
+```json
+{
+  "version": 2,
+  "project": { "name": "example" },
+  "targets": { "local": {} },
+  "platforms": ["linux/amd64"],
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "commands": ["pnpm install --frozen-lockfile"],
+      "lockfiles": ["pnpm-lock.yaml"]
+    },
+    "lint": { "commands": ["pnpm lint"] },
+    "typecheck": { "commands": ["pnpm typecheck"] },
+    "unit": {
+      "commands": ["pnpm test:unit"],
+      "reports": { "junit": "reports/unit.xml", "coverage": "reports/unit.lcov" }
+    },
+    "integration": { "skip": "no services: the repo has no integration tier" },
+    "e2e": { "skip": "no browser or CLI flow to drive" },
+    "coverage": { "changed_lines": 70, "floor": 62, "exclude": ["app/vendor/**"] },
+    "vulns": { "fail_on": "high" }
+  }
+}
+```
+
+The v2 code paths need ci-cd's npm dependencies (`package.json`). Install them
+once in the ci-cd checkout:
+
+```sh
+npm ci --prefix <ci-cd checkout>
+```
+
+Without them, a command on a version 2 file fails with one line that names
+that command. A version 1 file needs no `node_modules`.
 
 ## Commands
 
@@ -306,6 +376,8 @@ repo.
   10-second timeout, and a timeout refuses. A push to any other branch runs no
   check. Without `PRE_COMMIT_REMOTE_BRANCH`, `gate` was not started by a push
   (a person, or `pre-commit run --hook-stage pre-push --all-files`), so it
+  runs the full gate.
+- `"queue"`: the queue lands the repo's changes. In a version 1 file, `gate`
   runs the full gate.
 - No key: the full gate runs, and `gate` prints the warning
   `ci-cd: .ci-cd.json sets no "promotion"; the full gate runs in the hook (E70 R11)`.

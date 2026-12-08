@@ -17,6 +17,9 @@ ARTIFACTS_DIR="$TMP_ROOT/artifacts"
 mkdir -p "$ARTIFACTS_DIR"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
+# The npm dependencies of the version 2 code paths (package.json).
+npm ci --prefix "$ROOT" --no-audit --no-fund --loglevel=error
+
 # This clone's own records: the suite must add none (see the end).
 OWN_CHECKS="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/ci-cd/checks"
 OWN_CHECKS_BEFORE=$(ls -A "$OWN_CHECKS" 2>/dev/null || true)
@@ -199,6 +202,94 @@ if run_ci missing-default-tool run lint >/tmp/ci-cd-default-tool.out 2>&1; then
 fi
 assert_contains /tmp/ci-cd-default-tool.out "selected toolchain 'team:missing-tool'"
 assert_contains /tmp/ci-cd-default-tool.out "override actions.lint"
+
+printf 'test: validate checks a version 2 file against its schema\n'
+(
+  V2_DIR="$TMP_ROOT/v2"
+  mkdir -p "$V2_DIR"
+  run_ci gate-v2-valid validate --target local --platform linux/amd64 >"$V2_DIR/valid.out"
+  assert_contains "$V2_DIR/valid.out" "ci-cd: config valid:"
+
+  # Each file of gate-v2-invalid breaks one rule: validate refuses it with
+  # exactly one error, which names the path at fault.
+  refuses() {
+    if run_ci gate-v2-invalid validate --config "$1.json" >"$V2_DIR/$1.out" 2>&1; then
+      fail "validate must refuse gate-v2-invalid/$1.json"
+    fi
+    assert_contains "$V2_DIR/$1.out" "- $2"
+    test "$(rg --count '^- ' "$V2_DIR/$1.out")" = 1 || fail "expected one error for $1.json: $(cat "$V2_DIR/$1.out")"
+  }
+  refuses stage-neither-commands-nor-skip 'stages.lint.commands: is required'
+  refuses stage-skip-and-commands 'stages.typecheck.commands: is not allowed here'
+  refuses missing-stage 'stages.e2e: is required'
+  refuses test-stage-no-junit 'stages.unit.reports.junit: is required'
+  refuses test-stage-no-coverage 'stages.integration.reports.coverage: is required'
+  refuses setup-no-lockfiles 'stages.setup.lockfiles: is required'
+  refuses no-promotion 'promotion: is required'
+  refuses no-quarantine 'quarantine: is required'
+  refuses coverage-no-floor 'stages.coverage.floor: is required'
+  refuses actions-test 'actions.test: version 2 declares'
+  refuses top-level-vulns 'vulns: version 2 declares vulns as stages.vulns'
+  refuses mixed-coverage-formats 'stages: all test stages write one coverage format'
+
+  # promotion queue: the queue lands the repo's changes (v1 and v2).
+  printf '{ "version": 1, "project": { "name": "queue" }, "promotion": "queue", "actions": {} }\n' >"$V2_DIR/queue-v1.json"
+  "$ROOT/bin/ci" validate --config "$V2_DIR/queue-v1.json"
+  node -e '
+    const fs = require("node:fs");
+    const config = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    fs.writeFileSync(process.argv[2], JSON.stringify({ ...config, promotion: "queue" }));
+  ' "$ROOT/tests/fixtures/gate-v2-valid/.ci-cd.json" "$V2_DIR/queue-v2.json"
+  "$ROOT/bin/ci" validate --config "$V2_DIR/queue-v2.json"
+
+  # The quarantine list has its own schema.
+  quarantine_errors() {
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      const { validateQuarantine } = await import(process.argv[1]);
+      for (const line of await validateQuarantine(JSON.parse(readFileSync(process.argv[2], "utf8")))) console.log(line);
+    ' "$ROOT/lib/schemas.mjs" "$ROOT/tests/fixtures/quarantine/$1.json"
+  }
+  quarantine_errors valid >"$V2_DIR/quarantine-valid.out"
+  test ! -s "$V2_DIR/quarantine-valid.out" || fail "a valid quarantine list has no errors: $(cat "$V2_DIR/quarantine-valid.out")"
+  quarantine_errors no-bug >"$V2_DIR/quarantine-no-bug.out"
+  assert_contains "$V2_DIR/quarantine-no-bug.out" "tests[0].bug: is required"
+) || exit 1
+
+printf 'test: without node_modules, version 1 runs and version 2 names npm ci\n'
+(
+  # A copy of ci-cd with no node_modules, outside this checkout: node looks for
+  # a package in every parent directory, and one of this checkout's may hold it.
+  NM_DIR="$TMP_ROOT/no-node-modules"
+  mkdir -p "$NM_DIR/ci-cd"
+  cp -R "$ROOT/bin" "$ROOT/lib" "$ROOT/schema" "$ROOT/package.json" "$NM_DIR/ci-cd/"
+  COPY=$(CDPATH= cd -- "$NM_DIR/ci-cd" && pwd -P)
+  copy_ci() {
+    fixture=$1
+    shift
+    "$COPY/bin/ci" "$@" --working-directory "$ROOT/tests/fixtures/$fixture"
+  }
+  set +e
+  copy_ci gate-promotion-pre-push validate >"$NM_DIR/v1-validate.out" 2>&1
+  v1_validate=$?
+  copy_ci gate-promotion-pre-push gate --target local --platform linux/amd64 >"$NM_DIR/v1-gate.out" 2>&1
+  v1_gate=$?
+  copy_ci gate-v2-valid validate >"$NM_DIR/v2-validate.out" 2>&1
+  v2_validate=$?
+  copy_ci gate-v2-valid gate >"$NM_DIR/v2-gate.out" 2>&1
+  v2_gate=$?
+  set -e
+
+  hint="ci-cd: v2 needs its npm dependencies: npm ci --prefix $COPY"
+  test "$v1_validate" -eq 0 || fail "v1 validate needs no node_modules: $(cat "$NM_DIR/v1-validate.out")"
+  test "$v1_gate" -eq 0 || fail "v1 gate needs no node_modules: $(cat "$NM_DIR/v1-gate.out")"
+  assert_contains "$NM_DIR/v1-gate.out" "gate-ran-test"
+  test "$v2_validate" -eq 1 || fail "v2 validate without node_modules must exit 1, got $v2_validate"
+  test "$(cat "$NM_DIR/v2-validate.out")" = "$hint" || fail "expected only '$hint', got: $(cat "$NM_DIR/v2-validate.out")"
+  test "$v2_gate" -eq 1 || fail "v2 gate without node_modules must exit 1, got $v2_gate"
+  test "$(rg --count --fixed-strings 'npm ci --prefix' "$NM_DIR/v2-gate.out")" = 1 || fail "expected one npm ci line"
+  assert_contains "$NM_DIR/v2-gate.out" "$hint"
+) || exit 1
 
 printf 'test: gate runs the declared subset of {lint,typecheck,test}\n'
 run_ci gate-test-only gate --target local --platform linux/amd64 >/tmp/ci-cd-gate-test-only.out
@@ -821,7 +912,7 @@ printf 'test: gate reads .ci-cd.json promotion\n'
   if "$ROOT/bin/ci" validate --config "$PROMO_DIR/bad.json" >"$PROMO_DIR/bad.out" 2>&1; then
     fail "validate must refuse an unknown promotion"
   fi
-  assert_contains "$PROMO_DIR/bad.out" "promotion must be one of pre-push-gate, check-record; got 'x'."
+  assert_contains "$PROMO_DIR/bad.out" "promotion must be one of pre-push-gate, check-record, queue; got 'x'."
   run_ci gate-promotion-check-record validate $gate
   run_ci gate-promotion-pre-push validate $gate
 

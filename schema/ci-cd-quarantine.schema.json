@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-quarantine.schema.json",
+  "title": "ci-cd quarantine list: the tests whose failure the gate ignores until their bug is fixed. A version 2 .ci-cd.json names the list's path in quarantine.",
+  "description": "a quarantine list is { \"version\": 1, \"tests\": [{ \"id\": \"<test ID>\", \"bug\": \"<issue reference>\" }] }",
+  "type": "object",
+  "required": ["version", "tests"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1 },
+    "tests": {
+      "type": "array",
+      "items": {
+        "description": "a quarantined test names its id and its bug",
+        "type": "object",
+        "required": ["id", "bug"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "The test ID: <where>::<name> of its JUnit testcase.",
+            "type": "string",
+            "minLength": 1
+          },
+          "bug": {
+            "title": "The issue that tracks the test's fix. ci-cd gives it no format.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
