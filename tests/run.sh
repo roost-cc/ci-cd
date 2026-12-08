@@ -2468,6 +2468,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   retry_gate pytest --mode full
   assert_code 0 "a failing quarantined test in a pytest report"
   assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
+  # Numeric character references (&#34; &#39; &#x3E; &#10;) in the name,
+  # classname and file attributes are decoded, so the IDs match the list.
+  retry_gate entities --mode full
+  assert_code 0 "quarantined tests with character references in their attributes"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined.map((q) => q.bug)) === JSON.stringify(['BUG-9', 'BUG-10'])"
   # A failing test that is not on the list still fails the stage. Every
   # quarantined test that failed is listed, once, whatever the verdict.
   slow_network="[{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }]"

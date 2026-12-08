@@ -375,7 +375,8 @@ opens no bug.
   is the testcase's `file` attribute, made relative to the repo root, when it
   has one (`node --test` writes an absolute path). Else it is the `classname`
   attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`
-  or `tests.test_net::test_timeout`. A testcase failed when it has a `failure`
+  or `tests.test_net::test_timeout`. Character references in the attributes,
+  such as `&#39;` or `&#10;`, are decoded first. A testcase failed when it has a `failure`
   or an `error` child and no `skipped` child. `node --test` writes a failing
   `todo` test with both `skipped` and `failure`, and does not fail on it.
 - **Quarantine.** A test stage passes when its commands exit 0. When they exit

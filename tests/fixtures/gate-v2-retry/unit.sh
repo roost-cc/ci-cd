@@ -13,6 +13,8 @@
 #   pytest       only the quarantined tests.test_net::test_timeout fails, in
 #                pytest's shape (no file attribute, a lone testsuite root)
 #   duplicate-id two testcases share the ID of "adds": one passes, one fails
+#   entities     two quarantined tests fail; their name, classname and file
+#                attributes hold numeric character references
 #   crash        exits 1 with a report that has no testcase
 #   truncated    exits 1 with a cut-off report while $RETRY_MARKER is missing,
 #                and makes it; then passes
@@ -88,6 +90,16 @@ EOF
       testcase adds fail
       printf '</testsuite>\n</testsuites>\n'
     } >reports/unit.xml
+    exit 1
+    ;;
+  entities)
+    cat >reports/unit.xml <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="entities" tests="2" failures="2">
+<testcase classname="tests.it&#39;s" name="says &#34;hi&#34; &#x3E; 1&#10;twice"><failure message="no">AssertionError</failure></testcase>
+<testcase classname="test" name="file &#39;attr&#39;" file="$PWD/test/it&#39;s.test.js"><failure message="no">AssertionError</failure></testcase>
+</testsuite>
+EOF
     exit 1
     ;;
   crash)
