@@ -249,6 +249,9 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses stage-blank-command-object 'stages.lint.commands[0].command: must not be blank'
   refuses stage-blank-helper-script 'stages.lint.helpers.node[0].script: must not be blank'
   refuses stage-blank-skip 'stages.lint.skip: must not be blank'
+  refuses blank-detect-file 'toolchains.x.detect.files[0]: must not be blank'
+  refuses blank-toolchain-name 'toolchains[" "]: must not be blank'
+  refuses blank-action-name 'actions[" "]: must not be blank'
   refuses blank-project-name 'project.name: must not be blank'
 
   # promotion queue: the queue lands the repo's changes (v1 and v2).
