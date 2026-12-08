@@ -2006,9 +2006,20 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   STAGES_DIR="$TMP_ROOT/stages"
   mkdir -p "$STAGES_DIR/tmp"
   # The vulns stage scans with the fake osv-scanner, which finds no lockfiles.
-  PATH="$OSV_PATH"
+  # The coverage stage runs the fake diff-cover, whose figures `covered` sets.
+  PATH="$ROOT/tests/fixtures/coverage-tools/bin:$OSV_PATH"
   XDG_CACHE_HOME=$(fresh_cache stages)
-  export PATH XDG_CACHE_HOME
+  FAKE_DIFF_COVER_DIR="$STAGES_DIR/diff-cover"
+  export PATH XDG_CACHE_HOME FAKE_DIFF_COVER_DIR
+  mkdir -p "$FAKE_DIFF_COVER_DIR"
+  # The fake diff-cover reports $1 of 100 changed lines and $2 of 100 lines in
+  # total as covered, and forgets the arguments of earlier runs.
+  covered() {
+    printf '{"total_num_lines": 100, "total_num_violations": %s}\n' $((100 - $1)) >|"$FAKE_DIFF_COVER_DIR/changed.json"
+    printf '{"total_num_lines": 100, "total_num_violations": %s}\n' $((100 - $2)) >|"$FAKE_DIFF_COVER_DIR/total.json"
+    : >|"$FAKE_DIFF_COVER_DIR/args"
+  }
+  covered 100 100
   # Makes the repo $1 from the fixture $2, with origin/main and origin/HEAD on
   # its first commit.
   v2_repo() {
@@ -2060,6 +2071,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
 
   # Full mode: every stage runs past the failed lint, in order; each skip prints its reason.
   v2_repo full gate-v2-full
+  covered 69 80
   v2_gate full --mode full
   assert_code 1 "a full gate with a failed stage"
   assert_gate_schema "$RESULT"
@@ -2068,11 +2080,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "r.stages[1].exit_code === 3 && r.stages[2].reason === 'no type checker: the fixture is plain shell'"
   assert_json "$RESULT" "r.stages[2].seconds === null && r.stages[2].exit_code === null && r.stages[3].exit_code === 0"
   assert_json "$RESULT" "r.vulns.schema === 'ci-cd-vulns/v1' && r.vulns.status === 'no-lockfiles' && r.stages[7].exit_code === 0"
-  assert_json "$RESULT" "r.flakes.length === 0 && r.quarantined.length === 0 && r.coverage === null"
+  assert_json "$RESULT" "r.flakes.length === 0 && r.quarantined.length === 0 && r.coverage.changed_lines === 69"
   for line in 'stage-ran-setup' 'stage-ran-unit' 'stage-ran-integration' \
     'ci-cd: stage typecheck: skip: no type checker: the fixture is plain shell' \
     'ci-cd: stage e2e: skip: no browser or CLI flow to drive' \
-    'ci-cd: coverage stage not built yet' \
+    'ci-cd: coverage: changed lines 69% (threshold 70%), total 80% (floor 60%)' \
     "ci-cd: gate failed on 'lint', 'coverage'" \
     "ci-cd: gate result: $RESULT"; do
     assert_contains "$STAGES_DIR/full.out" "$line"
@@ -2125,6 +2137,85 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_code 1 "a unit stage without its coverage report"
   assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].exit_code === 0"
   assert_contains "$STAGES_DIR/full.out" "Declared artifact is missing after successful action: reports/unit.lcov"
+
+  # The coverage stage: changed lines at the threshold pass, one under it fails.
+  v2_repo cov gate-v2-full
+  edit_config cov 'c.stages.lint.commands = ["true"]; c.stages.coverage.exclude = ["app/vendor/**", "gen/**"]'
+  git_commit "$STAGES_DIR/cov" exclude
+  cov_base=$(git -C "$STAGES_DIR/cov" rev-parse origin/main)
+  covered 70 60
+  v2_gate cov --mode full
+  assert_code 0 "changed lines at the threshold and a total at the floor"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "JSON.stringify(r.coverage) === JSON.stringify({ changed_lines: 70, threshold: 70, total: 60, floor: 60 })"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 70% (threshold 70%), total 60% (floor 60%)'
+  # Both runs get every collected report, every exclude glob and the ignore
+  # options; the first compares with the base, the second with the empty tree.
+  cov_reports="$(dirname "$RESULT")/unit/coverage.lcov $(dirname "$RESULT")/integration/coverage.lcov"
+  cov_options='--exclude app/vendor/** gen/** --ignore-staged --ignore-unstaged'
+  test "$(sed -n 1p "$FAKE_DIFF_COVER_DIR/args")" = \
+    "$cov_reports $cov_options --compare-branch=$cov_base --format json:$(dirname "$RESULT")/coverage/changed.json" ||
+    fail "the changed-line run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  test "$(sed -n 2p "$FAKE_DIFF_COVER_DIR/args")" = \
+    "$cov_reports $cov_options --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total.json" ||
+    fail "the total run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  assert_file_exists "$(dirname "$RESULT")/coverage/total.json"
+
+  covered 69 100
+  v2_gate cov --mode full
+  assert_code 1 "changed lines under the threshold"
+  assert_gate_schema "$RESULT"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:fail vulns:pass'
+  assert_json "$RESULT" "r.coverage.changed_lines === 69 && r.coverage.total === 100"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines under the threshold'
+
+  # A total under the floor fails; the output names both figures and both limits.
+  covered 100 59
+  v2_gate cov --mode full
+  assert_code 1 "a total under the floor"
+  assert_json "$RESULT" "JSON.stringify(r.coverage) === JSON.stringify({ changed_lines: 100, threshold: 70, total: 59, floor: 60 })"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 100% (threshold 70%), total 59% (floor 60%)'
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: total under the floor'
+  assert_not_contains 'under the threshold' "$STAGES_DIR/cov.out"
+
+  # A figure is lines covered over lines counted, never rounded up to the
+  # limit; no line counted is 100%.
+  printf '{"total_num_lines": 1000, "total_num_violations": 301}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
+  printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/total.json"
+  v2_gate cov --mode full
+  assert_code 1 "69.9% of the changed lines"
+  assert_json "$RESULT" "r.coverage.changed_lines === 69.9 && r.coverage.total === 100"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 69.9% (threshold 70%), total 100% (floor 60%)'
+
+  # A push compares the changed lines with the remote's old tip.
+  covered 100 100
+  (
+    export PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature PRE_COMMIT_TO_REF="$(git -C "$STAGES_DIR/cov" rev-parse HEAD)"
+    export PRE_COMMIT_FROM_REF="$PRE_COMMIT_TO_REF"
+    v2_gate cov --mode full
+    assert_code 0 "a pushed full gate"
+    assert_contains "$FAKE_DIFF_COVER_DIR/args" "--compare-branch=$PRE_COMMIT_FROM_REF "
+  ) || exit 1
+
+  # No collected coverage report fails the stage, and diff-cover never runs.
+  covered 100 100
+  edit_config cov 'c.stages.unit = { skip: "none" }; c.stages.integration = { skip: "none" }'
+  v2_gate cov --mode full
+  assert_code 1 "a coverage stage without a report"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:skip integration:skip e2e:skip coverage:fail vulns:pass'
+  assert_json "$RESULT" "r.coverage === null"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: no test stage collected a coverage report in this run'
+  test ! -s "$FAKE_DIFF_COVER_DIR/args" || fail "diff-cover must not run without a report"
+  git -C "$STAGES_DIR/cov" checkout -q -- .ci-cd.json
+
+  # A missing diff-cover is a hard error that names it.
+  (
+    PATH="$ROOT/tests/fixtures/osv-tools/bin:$(dirname "$(command -v node)"):/usr/bin:/bin"
+    v2_gate cov --mode full
+    assert_code 1 "a coverage stage without diff-cover"
+    assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:fail vulns:pass'
+    assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: diff-cover is not on PATH. Install it: uv tool install diff-cover.'
+  ) || exit 1
 
   # ci check runs the full gate, also when a push started it.
   v2_repo checked gate-v2-fast

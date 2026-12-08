@@ -255,8 +255,37 @@ The base of a push is `PRE_COMMIT_FROM_REF` when it names a commit. Otherwise
 `origin/HEAD`, `origin/main` that exists, as for `vulns`. When there is no
 base, the fast check runs `setup`.
 
-Until the coverage stage is built, a `coverage` stage that is not skipped
-fails with `ci-cd: coverage stage not built yet`.
+### The coverage stage
+
+The `coverage` stage runs in full mode only. It needs
+[`diff-cover`](https://github.com/Bachmann1234/diff_cover) on `PATH`:
+
+```sh
+uv tool install diff-cover
+```
+
+A missing `diff-cover` fails the stage with a line that names it. The stage
+passes `diff-cover` every coverage report that the test stages collected in
+this run, and fails when there is none. It runs `diff-cover` twice, both times
+with `--exclude` and the globs of `stages.coverage.exclude`, and with
+`--ignore-staged --ignore-unstaged`:
+
+1. The changed lines: `--compare-branch=<base>`, the base of the change as for
+   the fast check.
+2. The total: `--compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904`
+   (git's empty tree) and `--diff-range-notation=..`.
+
+Each figure is lines covered over lines counted, times 100, from
+`total_num_lines` and `total_num_violations` of the JSON report; it is 100
+when no line counts. The stage fails when the changed-line figure is under
+`changed_lines` or the total is under `floor`, and prints both:
+
+```text
+ci-cd: coverage: changed lines 69% (threshold 70%), total 80% (floor 62%)
+```
+
+The JSON reports stay in the reports directory as `coverage/changed.json` and
+`coverage/total.json`. A quarantined test's coverage counts.
 
 ### Reports and the gate result
 
@@ -307,6 +336,8 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   that the stage's commands, or its built-in check, ended with: a stage that
   fails for a missing report has `exit_code` 0.
 - `over_budget` is a boolean in fast mode and `null` in full mode.
+- `coverage` is `{ "changed_lines", "threshold", "total", "floor" }`: the two
+  figures of the `coverage` stage and their limits, when it got them.
 - `vulns` is the `ci-cd-vulns/v1` report of the `vulns` stage when it ran.
 - Every property is always present, `null` when it does not apply.
 
