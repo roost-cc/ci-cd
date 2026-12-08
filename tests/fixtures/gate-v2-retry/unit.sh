@@ -11,7 +11,8 @@
 #                "slow network" and "adds" fail while the file $RETRY_MARKER
 #                is missing, and makes it; then both pass
 #   pytest       only the quarantined tests.test_net::test_timeout fails, in
-#                pytest's shape (no file attribute, a lone testsuite root)
+#                pytest's shape (no file attribute, a lone testsuite root),
+#                beside an empty <testcase/>
 #   duplicate-id two testcases share the ID of "adds": one passes, one fails
 #   entities     two quarantined tests fail; their name, classname and file
 #                attributes hold numeric character references
@@ -79,6 +80,7 @@ case "${RETRY_CASE:?}" in
 <?xml version="1.0" encoding="utf-8"?>
 <testsuite name="pytest" tests="2" failures="1">
 <testcase classname="tests.test_net" name="test_connect" time="0.01"/>
+<testcase/>
 <testcase classname="tests.test_net" name="test_timeout" time="0.02"><failure message="timed out">TimeoutError</failure></testcase>
 </testsuite>
 EOF
