@@ -316,7 +316,7 @@
           "maximum": 100
         },
         "exclude": {
-          "description": "Globs of files that coverage does not count. May be empty. A glob matches a file's path relative to the root of the git checkout, not to the directory of .ci-cd.json, or its file name.",
+          "description": "Globs of files that coverage does not count. May be empty. A glob matches a file's path relative to the root of the git checkout (not to the directory of .ci-cd.json), or the file's name.",
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
         }
