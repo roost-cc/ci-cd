@@ -2145,6 +2145,19 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     test "$(stat -c %a "$CI_ARTIFACTS_DIR/gate")" = 775 ||
       fail "\$CI_ARTIFACTS_DIR/gate must follow the umask: $(stat -c %a "$CI_ARTIFACTS_DIR/gate")"
   ) || exit 1
+  # A file or a symlink at $CI_ARTIFACTS_DIR/gate fails the gate before any stage.
+  (
+    export CI_ARTIFACTS_DIR="$STAGES_DIR/artifacts-not-dir"
+    mkdir -p "$CI_ARTIFACTS_DIR/elsewhere"
+    for make in ': >"$CI_ARTIFACTS_DIR/gate"' 'ln -s elsewhere "$CI_ARTIFACTS_DIR/gate"'; do
+      rm -f "$CI_ARTIFACTS_DIR/gate"
+      eval "$make"
+      v2_gate full --mode full
+      assert_code 1 "a gate whose reports directory is not a directory ($make)"
+      assert_contains "$STAGES_DIR/full.out" "ci-cd: the gate's reports directory $CI_ARTIFACTS_DIR/gate is not a directory"
+      assert_not_contains 'stage-ran-' "$STAGES_DIR/full.out"
+    done
+  ) || exit 1
   # Without git and CI_ARTIFACTS_DIR, there is no place for the reports.
   if "$ROOT/bin/ci" gate --working-directory "$ROOT/tests/fixtures/gate-v2-full" >"$STAGES_DIR/no-place.out" 2>&1; then
     fail "a version 2 gate without a place for its reports must fail"
