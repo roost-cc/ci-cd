@@ -408,7 +408,10 @@ opens no bug.
   `gate.json` `quarantined` with its `bug`, once, also when the stage fails on
   another test. A non-zero exit with no failed testcase (a
   crash, a timeout, no report or one that is not valid XML) is a failure. A quarantined test runs, and its
-  coverage counts.
+  coverage counts. So a step that converts a report, such as Go's coverage
+  profile to Cobertura, must run in the command that runs the tests, also when
+  the tests fail, and that command must exit with the tests' exit code.
+  Otherwise the quarantine rule never applies to that stage.
 - **Retry, full mode only.** In the full mode, a test stage that failed runs
   once more, and the rerun decides the stage, again with the quarantine rule.
   The first run's report stays as `<stage>/junit.first.xml`. Each test that
