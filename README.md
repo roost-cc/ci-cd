@@ -222,6 +222,97 @@ npm ci --prefix <ci-cd checkout>
 Without them, a command on a version 2 file fails with one line that names
 that command. A version 1 file needs no `node_modules`.
 
+### The gate's two modes
+
+```sh
+bin/ci gate [--mode full|fast] [--budget-seconds <n>]
+```
+
+On a version 2 file, `gate` runs the stages in one of two modes. Both run in
+the checkout they start in.
+
+- **full** runs the eight stages in order. Every stage runs, also after one
+  fails, and `gate` exits 1 when any stage failed. A skipped stage prints its
+  reason: `ci-cd: stage <name>: skip: <reason>`. This is the mode the queue
+  runs, and the hook of a repo that the queue does not land yet.
+- **fast** is the fast push check. It runs `setup`, `lint`, `typecheck` and
+  `unit`, and stops at the first failure: the stages after it are `not_run`.
+  It runs `setup` only when a file of `stages.setup.lockfiles` changed between
+  the base and the commit. It never reruns a stage. When it takes longer than
+  its budget, it prints
+  `ci-cd: fast check took <n> s, over the 60 s budget (D4)` and still passes.
+  The budget is 60 s; `--budget-seconds <n>`, valid only with `--mode fast`,
+  changes it.
+
+Without `--mode`, a `gate` that a push started (`PRE_COMMIT_REMOTE_BRANCH` is
+set) runs `fast` when `promotion` is `queue`, and `full` for any other
+`promotion`. Without a push, it runs `full`. So the hook entry is the same in
+every repo. `check` always runs `full`. `--mode` on a version 1 file is an
+error.
+
+The base of a push is `PRE_COMMIT_FROM_REF` when it names a commit. Otherwise
+(a new branch, or no push) it is the merge base of the commit and the first of
+`origin/HEAD`, `origin/main` that exists, as for `vulns`. When there is no
+base, the fast check runs `setup`.
+
+Until the coverage stage is built, a `coverage` stage that is not skipped
+fails with `ci-cd: coverage stage not built yet`.
+
+### Reports and the gate result
+
+After a test stage (`unit`, `integration`, `e2e`), `gate` copies its reports
+into the reports directory: `<stage>/junit.xml`, and `<stage>/coverage.lcov`
+(LCOV) or `<stage>/coverage.xml` (Cobertura). Before the stage runs, `gate`
+deletes the report files the stage declares, so a report from an earlier run
+never counts. A test stage whose commands pass but whose report is missing
+fails. A failed test stage keeps the reports it wrote.
+
+The reports directory is `$CI_ARTIFACTS_DIR/gate` when `CI_ARTIFACTS_DIR` is
+set, else `<git-common-dir>/ci-cd/gate/<commit>/`, beside the check records.
+`gate` empties it when a run starts. Without either (not a git checkout and no
+`CI_ARTIFACTS_DIR`), a version 2 `gate` fails before it runs a stage.
+
+Every version 2 run, pass or fail, writes the gate result `gate.json` there.
+Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
+
+```json
+{
+  "schema": "ci-cd-gate/v1",
+  "mode": "full",
+  "commit": "<40 hex>",
+  "started": "2026-12-08T09:00:00.000Z",
+  "finished": "2026-12-08T09:04:10.000Z",
+  "verdict": "fail",
+  "over_budget": null,
+  "stages": [
+    {
+      "name": "unit",
+      "status": "fail",
+      "reason": null,
+      "seconds": 41.2,
+      "exit_code": 1,
+      "reran": false
+    }
+  ],
+  "flakes": [],
+  "quarantined": [],
+  "coverage": null,
+  "vulns": null
+}
+```
+
+- `stages` lists the stages of the mode, in order. `status` is `pass`,
+  `fail`, `skip` or `not_run`; `reason` is the reason of a skip. `seconds` and
+  `exit_code` are `null` for a stage that did not run. `exit_code` is the code
+  that the stage's commands, or its built-in check, ended with: a stage that
+  fails for a missing report has `exit_code` 0.
+- `over_budget` is a boolean in fast mode and `null` in full mode.
+- `vulns` is the `ci-cd-vulns/v1` report of the `vulns` stage when it ran.
+- Every property is always present, `null` when it does not apply.
+
+The check record keeps its shape (see [Checking One Commit](#checking-one-commit)):
+`steps` names the stages that started.
+
 ## Commands
 
 ```sh
@@ -303,8 +394,10 @@ bin/ci check <commit> [--target <name>] [--platform <name>] [--working-directory
    same name as the clone's directory.
 3. It runs the steps of `gate` there: the `lint`, `typecheck` and `test`
    actions that the commit's own `.ci-cd.json` declares, then `vulns` if the
-   commit declares a `vulns` block. Uncommitted and untracked files of the
-   clone are not in the worktree, so they never change the result.
+   commit declares a `vulns` block. On a version 2 file it runs the stages in
+   the full mode (see [The gate's two modes](#the-gates-two-modes)). Uncommitted and
+   untracked files of the clone are not in the worktree, so they never change
+   the result.
 4. It writes the check record and the log, then removes the worktree,
    whatever happened. It exits 0 only when every step passed.
 
@@ -378,7 +471,8 @@ repo.
   (a person, or `pre-commit run --hook-stage pre-push --all-files`), so it
   runs the full gate.
 - `"queue"`: the queue lands the repo's changes. In a version 1 file, `gate`
-  runs the full gate.
+  runs the full gate. In a version 2 file, a push runs the fast check (see
+  [The gate's two modes](#the-gates-two-modes)).
 - No key: the full gate runs, and `gate` prints the warning
   `ci-cd: .ci-cd.json sets no "promotion"; the full gate runs in the hook (E70 R11)`.
 
