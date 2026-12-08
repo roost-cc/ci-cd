@@ -2418,6 +2418,23 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_code 0 "a fast check with a failing quarantined test"
   assert_json "$RESULT" "r.quarantined.length === 1"
 
+  # Quarantine does not pass a stage with unrun commands or a missing report:
+  # the rule needs a whole run, in both modes and on the rerun too.
+  quarantine_needs_whole_run() {
+    for mode in fast full; do
+      retry_gate "$1" --mode "$mode"
+      assert_code 1 "$2 ($mode)"
+      assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === ('$mode' === 'full')"
+      assert_contains "$STAGES_DIR/retry.out" \
+        'ci-cd: stage unit: a command did not run, or a report is missing: the quarantine rule does not apply'
+      assert_not_contains 'second-command-ran' "$STAGES_DIR/retry.out"
+    done
+  }
+  quarantine_needs_whole_run quarantined-no-coverage "a quarantined failure without a coverage report"
+  edit_config retry 'c.stages.unit.commands.push("echo second-command-ran")'
+  quarantine_needs_whole_run quarantined "a quarantined failure in a command before the last"
+  git -C "$STAGES_DIR/retry" checkout -q -- .ci-cd.json
+
   # An invalid quarantine list fails the run with the schema's message, before any stage.
   printf '{ "version": 1, "tests": [{ "id": "test/math.test.js::adds" }] }\n' >|"$STAGES_DIR/retry/ci/quarantine.json"
   retry_gate quarantined --mode full

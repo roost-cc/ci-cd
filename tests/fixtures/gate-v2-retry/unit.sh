@@ -4,6 +4,8 @@
 #   flaky        "adds" fails while the file $RETRY_MARKER is missing, and makes it
 #   broken       "adds" always fails
 #   quarantined  only the quarantined "slow network" fails
+#   quarantined-no-coverage
+#                as quarantined, but writes no coverage report
 #   mixed        "slow network" and "adds" fail
 #   pytest       only the quarantined tests.test_net::test_timeout fails, in
 #                pytest's shape (no file attribute, a lone testsuite root)
@@ -50,6 +52,10 @@ case "${RETRY_CASE:?}" in
     ;;
   broken) node_report fail pass ;;
   quarantined) node_report pass fail ;;
+  quarantined-no-coverage)
+    rm reports/unit.lcov
+    node_report pass fail
+    ;;
   mixed) node_report fail fail ;;
   pytest)
     cat >reports/unit.xml <<'EOF'

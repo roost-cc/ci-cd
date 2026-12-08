@@ -369,8 +369,9 @@ opens no bug.
   or `tests.test_net::test_timeout`. A testcase failed when it has a `failure`
   or an `error` child.
 - **Quarantine.** A test stage passes when its commands exit 0. When they exit
-  non-zero, the stage still passes if at least one testcase failed and every
-  failed testcase is on the quarantine list. Each of them goes in `gate.json`
+  non-zero, the stage still passes if the last command was the one that failed
+  (so every command ran), both reports were collected, at least one testcase
+  failed, and every failed testcase is on the quarantine list. Each of them goes in `gate.json`
   `quarantined` with its `bug`. A non-zero exit with no failed testcase (a
   crash, a timeout, no report or one that is not valid XML) is a failure. A quarantined test runs, and its
   coverage counts.
