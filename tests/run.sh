@@ -2433,6 +2433,33 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   interrupted_gate "(trap '' TERM; printf 'step-%s\\n' started; sleep 2) & sleep 30"
   interrupted_gate "trap 'exit 0' TERM; printf 'step-%s\\n' started; sleep 30 & wait"
 
+  # A signal during the coverage stage starts no further stage, no further
+  # diff-cover run, and writes no gate.json. diff-cover runs synchronously, so
+  # ci handles the signal only after it. The diff-cover on PATH signals ci and
+  # then $3: it finishes its run, or the signal ends it too (Ctrl-C).
+  v2_repo signal gate-v2-full
+  edit_config signal 'c.stages.lint.commands = ["true"]'
+  mkdir -p "$STAGES_DIR/signal-bin"
+  signal_during_coverage() {
+    printf '#!/bin/sh\necho run >>"%s"\nkill -%s "$PPID"\n%s\n' "$STAGES_DIR/signal-runs" "$1" "$3" \
+      >|"$STAGES_DIR/signal-bin/diff-cover"
+    chmod +x "$STAGES_DIR/signal-bin/diff-cover"
+    rm -f "$STAGES_DIR/signal-runs"
+    covered 100 100
+    (
+      PATH="$STAGES_DIR/signal-bin:$PATH"
+      v2_gate signal --mode full
+      assert_code "$2" "a gate signalled during the coverage stage ($1, then $3)"
+      test ! -e "$RESULT" || fail "a signalled gate must write no gate.json: $(cat "$STAGES_DIR/signal.out")"
+    ) || exit 1
+    test "$(wc -l <"$STAGES_DIR/signal-runs")" -eq 1 ||
+      fail "a signalled gate started another diff-cover run: $(cat "$STAGES_DIR/signal.out")"
+    assert_contains "$STAGES_DIR/signal.out" 'ci-cd: stage coverage'
+    assert_not_contains 'ci-cd: stage vulns|ci-cd: gate result' "$STAGES_DIR/signal.out"
+  }
+  signal_during_coverage TERM 143 "exec '$ROOT/tests/fixtures/coverage-tools/bin/diff-cover' \"\$@\""
+  signal_during_coverage INT 130 'kill -INT $$'
+
   # Retry and quarantine. RETRY_CASE picks the unit stage's outcome; see
   # tests/fixtures/gate-v2-retry/unit.sh. Each case starts without the marker
   # file of the flaky test, so the flaky test fails on its first run.
