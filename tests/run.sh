@@ -2025,6 +2025,29 @@ assert_no_upgrade overdue
 test "$COMPARE_CODE" -eq 0 || fail "--fix must not fail on an overdue finding"
 assert_contains "$COMPARE_DIR/overdue-fix.out" "waiting golang.org/x/net overdue"
 
+printf 'test: a coverage figure prints cut to two decimals, never over its value\n'
+# For every share of up to 1000 lines, the printed figure is the exact
+# percentage cut to two decimals, computed in integers.
+node --input-type=module -e '
+  const { formatPercent } = await import(process.argv[1]);
+  for (let lines = 1; lines <= 1000; lines += 1) {
+    for (let covered = 0; covered <= lines; covered += 1) {
+      const hundredths = (covered * 10000 - ((covered * 10000) % lines)) / lines;
+      const printed = formatPercent((covered * 100) / lines);
+      if (printed !== `${hundredths / 100}%`) {
+        console.error(`${covered} of ${lines} lines printed as ${printed}, not ${hundredths / 100}%`);
+        process.exit(1);
+      }
+    }
+  }
+  for (const [figure, printed] of [[1e-7, "0%"], [0.00999, "0%"], [100, "100%"], [99.999, "99.99%"]]) {
+    if (formatPercent(figure) !== printed) {
+      console.error(`${figure} printed as ${formatPercent(figure)}, not ${printed}`);
+      process.exit(1);
+    }
+  }
+' "$ROOT/lib/coverage.mjs" || fail "formatPercent must cut each figure to two decimals"
+
 printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
 (
   STAGES_DIR="$TMP_ROOT/stages"
@@ -2243,6 +2266,22 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_code 1 "69.9% of the changed lines"
   assert_json "$RESULT" "r.coverage.changed_lines === 69.9 && r.coverage.total === 100"
   assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 69.9% (threshold 70%), total 100% (floor 60%)'
+  # a figure equal to a one-decimal floor prints as the floor, and one just
+  # under it prints under it, for the changed lines and for the total.
+  edit_config cov 'c.stages.coverage.changed_lines = 70.1; c.stages.coverage.floor = 70.1'
+  # Each row: the figure that differs from 701 of 1000 lines, its lines covered
+  # and counted, the exit code, and the two figures as the stage prints them.
+  for row in 'changed 701 1000 0 70.1% 70.1%' 'changed 70099 100000 1 70.09% 70.1%' 'total 70099 100000 1 70.1% 70.09%'; do
+    set -- $row
+    covered 100 100
+    printf '{"total_num_lines": 1000, "total_num_violations": 299}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
+    cp "$FAKE_DIFF_COVER_DIR/changed.json" "$FAKE_DIFF_COVER_DIR/total.json"
+    printf '{"total_num_lines": %s, "total_num_violations": %s}\n' "$3" $(($3 - $2)) >|"$FAKE_DIFF_COVER_DIR/$1.json"
+    v2_gate cov --mode full
+    assert_code "$4" "$2 of $3 $1 lines at a limit of 70.1"
+    assert_contains "$STAGES_DIR/cov.out" "ci-cd: coverage: changed lines $5 (threshold 70.1%), total $6 (floor 70.1%)"
+  done
+  git -C "$STAGES_DIR/cov" checkout -q -- .ci-cd.json
   printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
   v2_gate cov --mode full
   assert_code 0 "no changed line counted"
