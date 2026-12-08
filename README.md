@@ -268,26 +268,33 @@ uv tool install diff-cover
 
 A missing `diff-cover` fails the stage with a line that names it. The stage
 passes `diff-cover` every coverage report that the test stages collected in
-this run, and fails when there is none. It runs `diff-cover` twice, both times
-with `--exclude` and the globs of `stages.coverage.exclude`, and with
+this run, and fails when there is none. It runs `diff-cover` each time with
+`--exclude` and the globs of `stages.coverage.exclude`, and with
 `--ignore-staged --ignore-unstaged`:
 
 1. The changed lines: `--compare-branch=<base>`, the base of the change as for
    the fast check.
 2. The total: `--compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904`
    (git's empty tree) and `--diff-range-notation=..`.
+3. With more than one report, the total again for each report on its own.
 
 Each figure is lines covered over lines counted, times 100, from
-`total_num_lines` and `total_num_violations` of the JSON report; it is 100
-when no line counts. The stage fails when the changed-line figure is under
+`total_num_lines` and `total_num_violations` of the JSON report. The
+changed-line figure is 100 when no changed line counts. A check that measured
+nothing fails: the stage fails when the total counts no line, whatever the
+floor, and when one report on its own counts no line. Both happen when a
+report's paths name no file of the repo: `diff-cover` reads them from the
+directory of `.ci-cd.json`, where it runs, not from the stage's working
+directory. The stage fails when the changed-line figure is under
 `changed_lines` or the total is under `floor`, and prints both:
 
 ```text
 ci-cd: coverage: changed lines 69% (threshold 70%), total 80% (floor 62%)
 ```
 
-The JSON reports stay in the reports directory as `coverage/changed.json` and
-`coverage/total.json`. A quarantined test's coverage counts.
+The JSON reports stay in the reports directory as `coverage/changed.json`,
+`coverage/total.json` and `coverage/total-<stage>.json`. A quarantined test's
+coverage counts.
 
 ### Reports and the gate result
 

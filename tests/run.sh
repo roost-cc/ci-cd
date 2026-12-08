@@ -2027,10 +2027,12 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   export PATH XDG_CACHE_HOME FAKE_DIFF_COVER_DIR
   mkdir -p "$FAKE_DIFF_COVER_DIR"
   # The fake diff-cover reports $1 of 100 changed lines and $2 of 100 lines in
-  # total as covered, and forgets the arguments of earlier runs.
+  # total as covered, also for each report on its own, and forgets the
+  # arguments of earlier runs.
   covered() {
     printf '{"total_num_lines": 100, "total_num_violations": %s}\n' $((100 - $1)) >|"$FAKE_DIFF_COVER_DIR/changed.json"
     printf '{"total_num_lines": 100, "total_num_violations": %s}\n' $((100 - $2)) >|"$FAKE_DIFF_COVER_DIR/total.json"
+    rm -f "$FAKE_DIFF_COVER_DIR/unit.json" "$FAKE_DIFF_COVER_DIR/integration.json"
     : >|"$FAKE_DIFF_COVER_DIR/args"
   }
   covered 100 100
@@ -2199,13 +2201,43 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_not_contains 'under the threshold' "$STAGES_DIR/cov.out"
 
   # A figure is lines covered over lines counted, never rounded up to the
-  # limit; no line counted is 100%.
+  # limit; no changed line counted is 100%.
+  covered 100 100
   printf '{"total_num_lines": 1000, "total_num_violations": 301}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
-  printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/total.json"
   v2_gate cov --mode full
   assert_code 1 "69.9% of the changed lines"
   assert_json "$RESULT" "r.coverage.changed_lines === 69.9 && r.coverage.total === 100"
   assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 69.9% (threshold 70%), total 100% (floor 60%)'
+  printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
+  v2_gate cov --mode full
+  assert_code 0 "no changed line counted"
+  assert_json "$RESULT" "r.coverage.changed_lines === 100"
+  # With two reports, each one counts on its own too.
+  test "$(diff_cover_args 3)" = \
+    "$(dirname "$RESULT")/unit/coverage.lcov $cov_options --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total-unit.json" ||
+    fail "the unit report's own run: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  test "$(diff_cover_args 4 | cut -d' ' -f1)" = "$(dirname "$RESULT")/integration/coverage.lcov" ||
+    fail "the integration report's own run: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+
+  # Coverage fails when the total counts no line, whatever the floor, and when
+  # one stage's report counts no line while the other's does (E70 R8).
+  counts_no_line() {
+    covered 100 100
+    printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/$1.json"
+    v2_gate cov --mode full
+    assert_code 1 "$2"
+    assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:fail vulns:pass'
+    assert_json "$RESULT" "r.coverage === null"
+    assert_contains "$STAGES_DIR/cov.out" "$3"
+  }
+  counts_no_line total "a total that counts no line" 'ci-cd: coverage: the total counts no line: '
+  edit_config cov 'c.stages.coverage.floor = 0'
+  counts_no_line total "a total that counts no line, at floor 0" 'ci-cd: coverage: the total counts no line: '
+  git -C "$STAGES_DIR/cov" checkout -q -- .ci-cd.json
+  counts_no_line unit "a unit report that counts no line" \
+    "ci-cd: coverage: the unit stage's coverage report counts no line: "
+  counts_no_line integration "an integration report that counts no line" \
+    "ci-cd: coverage: the integration stage's coverage report counts no line: "
 
   # A push compares the changed lines with the remote's old tip.
   covered 100 100
