@@ -276,9 +276,14 @@ printf 'test: without node_modules, version 1 runs and version 2 names npm ci\n'
   v1_gate=$?
   copy_ci gate-v2-valid validate >"$NM_DIR/v2-validate.out" 2>&1
   v2_validate=$?
-  copy_ci gate-v2-valid gate >"$NM_DIR/v2-gate.out" 2>&1
+  # The run fails before it writes a gate result, and leaves none of an earlier run.
+  mkdir -p "$NM_DIR/artifacts/gate"
+  printf '{}\n' >"$NM_DIR/artifacts/gate/gate.json"
+  env CI_ARTIFACTS_DIR="$NM_DIR/artifacts" "$COPY/bin/ci" gate --working-directory "$ROOT/tests/fixtures/gate-v2-valid" \
+    >"$NM_DIR/v2-gate.out" 2>&1
   v2_gate=$?
   set -e
+  test ! -e "$NM_DIR/artifacts/gate/gate.json" || fail "v2 gate without node_modules must leave no earlier gate.json"
 
   hint="ci-cd: v2 needs its npm dependencies: npm ci --prefix $COPY"
   test "$v1_validate" -eq 0 || fail "v1 validate needs no node_modules: $(cat "$NM_DIR/v1-validate.out")"
@@ -2425,6 +2430,34 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_code 1 "a missing quarantine list"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: cannot read the quarantine list ci/quarantine.json: '
   git -C "$STAGES_DIR/retry" checkout -q -- ci/quarantine.json
+
+  # A failed run leaves no earlier gate result. Each case runs a passing gate in
+  # the repo stale, then the shell code $1, which breaks one thing, then
+  # `ci $2...`: that run fails, and no gate.json is left.
+  v2_repo stale gate-v2-retry
+  stale_case() {
+    git -C "$STAGES_DIR/stale" checkout -q -- .
+    RETRY_CASE=quarantined
+    v2_gate stale --mode full
+    assert_code 0 "the passing gate before '$1'"
+    assert_file_exists "$RESULT"
+    eval "$1"
+    shift
+    set +e
+    env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" "$@" --working-directory "$STAGES_DIR/stale" >|"$STAGES_DIR/stale.out" 2>&1
+    stale_code=$?
+    set -e
+    test "$stale_code" -ne 0 || fail "ci $* must fail: $(cat "$STAGES_DIR/stale.out")"
+    test ! -e "$RESULT" || fail "a failed ci $* must leave no earlier gate.json: $(cat "$STAGES_DIR/stale.out")"
+  }
+  stale_case 'printf "{ broken" >|"$STAGES_DIR/stale/ci/quarantine.json"' gate --mode full
+  stale_case 'rm "$STAGES_DIR/stale/ci/quarantine.json"' gate --mode full
+  stale_case 'printf "{ broken" >|"$STAGES_DIR/stale/.ci-cd.json"' gate --mode full
+  stale_case 'edit_config stale "delete c.promotion"' gate --mode full
+  stale_case ':' gate --mode full --target nowhere
+  stale_case ':' gate --mode full --platform nowhere
+  stale_case ':' check HEAD --target nowhere
+  git -C "$STAGES_DIR/stale" checkout -q -- .
 
   # The options.
   "$ROOT/bin/ci" help >"$STAGES_DIR/help.out"
