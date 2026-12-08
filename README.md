@@ -371,7 +371,8 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   `fail`, `skip` or `not_run`; `reason` is the reason of a skip. `seconds` and
   `exit_code` are `null` for a stage that did not run. `exit_code` is the code
   that the stage's commands, or its built-in check, ended with: a stage that
-  fails for a missing report has `exit_code` 0.
+  fails for a missing report has `exit_code` 0. The `coverage` stage has no
+  exit code: its `exit_code` is always `null`, also when it ran.
 - `over_budget` is a boolean in fast mode and `null` in full mode.
 - `reran` says whether a failed test stage ran a second time; `flakes` and
   `quarantined` list tests by stage and test ID. See
