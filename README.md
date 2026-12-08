@@ -260,7 +260,8 @@ Without `--mode`, a `gate` that a push started (`PRE_COMMIT_REMOTE_BRANCH` is
 set) runs `fast` when `promotion` is `queue`, and `full` for any other
 `promotion`. Without a push, it runs `full`. So the hook entry is the same in
 every repo. `check` always runs `full`. `--mode` on a version 1 file is an
-error.
+error, except in a push to a `check-record` repo: that push runs no stage, so
+it ignores `--mode`.
 
 The base of a push is `PRE_COMMIT_FROM_REF` when it names a commit. Otherwise
 (a new branch, or no push) it is the merge base of the commit and the first of
