@@ -240,7 +240,10 @@ the checkout they start in.
 - **fast** is the fast push check. It runs `setup`, `lint`, `typecheck` and
   `unit`, and stops at the first failure: the stages after it are `not_run`.
   It runs `setup` only when a file of `stages.setup.lockfiles` changed between
-  the base and the commit. It never reruns a stage. When it takes longer than
+  the base and the commit. The paths of `lockfiles` are relative to the
+  directory of `.ci-cd.json`, not to the stage's working directory. When one
+  names no file of the commit, the fast check runs `setup` and says why. It
+  never reruns a stage. When it takes longer than
   its budget, it prints
   `ci-cd: fast check took <n> s, over the 60 s budget (D4)` and still passes.
   The budget is 60 s; `--budget-seconds <n>`, valid only with `--mode fast`,

@@ -2359,6 +2359,22 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     git -C "$STAGES_DIR/fast" checkout -q -- .ci-cd.json
   ) || exit 1
 
+  # The fast check does not skip setup for an unknown lockfile: a typo, or a
+  # path taken from the stage's working directory, not from .ci-cd.json's.
+  mkdir -p "$STAGES_DIR/fast/app"
+  printf 'v1\n' >"$STAGES_DIR/fast/app/app.lock"
+  git_commit "$STAGES_DIR/fast" app-lock
+  for setup in 'c.stages.setup.lockfiles = ["nope.lock"]' \
+    'c.stages.setup.working_directory = "app"; c.stages.setup.lockfiles = ["app.lock"]'; do
+    edit_config fast "$setup"
+    v2_gate fast --mode fast
+    assert_code 0 "a fast check with an unknown lockfile ($setup)"
+    assert_stages "$RESULT" 'setup:pass lint:pass typecheck:pass unit:pass'
+    rg --quiet '^ci-cd: stage setup runs: no file of [0-9a-f]{12} matches the lockfiles (nope|app)[.]lock$' "$STAGES_DIR/fast.out" ||
+      fail "the fast check must say why setup runs: $(cat "$STAGES_DIR/fast.out")"
+    git -C "$STAGES_DIR/fast" checkout -q -- .ci-cd.json
+  done
+
   # Fast mode stops at the first failure.
   : >"$STAGES_DIR/fast/typecheck-fails"
   v2_gate fast --mode fast
