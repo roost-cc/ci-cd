@@ -2473,6 +2473,26 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   retry_gate entities --mode full
   assert_code 0 "quarantined tests with character references in their attributes"
   assert_json "$RESULT" "JSON.stringify(r.quarantined.map((q) => q.bug)) === JSON.stringify(['BUG-9', 'BUG-10'])"
+  # A test ID's file part is relative to the repo root. In a stage below the
+  # root, an absolute and a relative file attribute (taken from the stage's
+  # working directory) give the same ID.
+  edit_config retry 'c.stages.unit.working_directory = "sub"; c.stages.unit.commands = ["sh ../unit.sh"]'
+  mkdir -p "$STAGES_DIR/retry/sub"
+  for file in '' test/math.test.js; do
+    RETRY_FILE=$file
+    export RETRY_FILE
+    retry_gate quarantined --mode full
+    assert_code 0 "a quarantined test in a stage below the root (file attribute '$file')"
+    assert_json "$RESULT" "r.quarantined.length === 1 && r.quarantined[0].id === 'sub/test/math.test.js::slow network'"
+  done
+  unset RETRY_FILE
+  git -C "$STAGES_DIR/retry" checkout -q -- .ci-cd.json
+  # A symlinked --working-directory gives no ../ ID: the runner writes the real path.
+  ln -s retry "$STAGES_DIR/retry-link"
+  RETRY_CASE=quarantined
+  v2_gate retry-link --mode full
+  assert_code 0 "a quarantined test through a symlinked --working-directory"
+  assert_json "$RESULT" "r.quarantined.length === 1 && r.quarantined[0].id === 'test/math.test.js::slow network'"
   # A failing test that is not on the list still fails the stage. Every
   # quarantined test that failed is listed, once, whatever the verdict.
   slow_network="[{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }]"

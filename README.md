@@ -373,7 +373,8 @@ opens no bug.
 
 - **Test ID.** Each JUnit `testcase` has the ID `<where>::<name>`. `<where>`
   is the testcase's `file` attribute, made relative to the repo root, when it
-  has one (`node --test` writes an absolute path). Else it is the `classname`
+  has one (`node --test` writes an absolute path; a relative one is taken from
+  the stage's working directory, and symlinks are resolved first). Else it is the `classname`
   attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`
   or `tests.test_net::test_timeout`. Character references in the attributes,
   such as `&#39;` or `&#10;`, are decoded first. A testcase failed when it has a `failure`

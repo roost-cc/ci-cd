@@ -18,11 +18,12 @@
 #   crash        exits 1 with a report that has no testcase
 #   truncated    exits 1 with a cut-off report while $RETRY_MARKER is missing,
 #                and makes it; then passes
-# The node cases write node --test's shape: an absolute file attribute.
+# The node cases write node --test's shape: an absolute file attribute, or
+# $RETRY_FILE when it is set.
 set -eu
 mkdir -p reports
 printf 'end_of_record\n' >reports/unit.lcov
-file="$PWD/test/math.test.js"
+file="${RETRY_FILE:-$PWD/test/math.test.js}"
 
 testcase() {
   if [ "$2" = fail ]; then
