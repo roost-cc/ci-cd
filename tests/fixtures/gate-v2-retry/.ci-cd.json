@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "project": { "name": "gate-v2-retry" },
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": { "skip": "nothing to install" },
+    "lint": { "skip": "no linter: the fixture is plain shell" },
+    "typecheck": { "skip": "no type checker: the fixture is plain shell" },
+    "unit": {
+      "commands": ["sh unit.sh"],
+      "reports": { "junit": "reports/unit.xml", "coverage": "reports/unit.lcov" }
+    },
+    "integration": { "skip": "no services" },
+    "e2e": { "skip": "no browser or CLI flow to drive" },
+    "coverage": { "skip": "the retry cases need no coverage" },
+    "vulns": { "skip": "no lockfiles" }
+  }
+}

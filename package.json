@@ -1,0 +1,9 @@
+{
+  "name": "ci-cd",
+  "private": true,
+  "description": "Runtime dependencies of bin/ci's v2 code paths. A v1 repo needs none of them.",
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "fast-xml-parser": "^5.12.1"
+  }
+}

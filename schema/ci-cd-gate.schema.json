@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-gate.schema.json",
+  "title": "ci-cd-gate/v1: the result of a version 2 gate run (gate.json). bin/ci gate and bin/ci check write it in the reports directory, on a pass and on a fail.",
+  "description": "gate.json holds every property; one that does not apply is null",
+  "type": "object",
+  "required": [
+    "schema",
+    "mode",
+    "commit",
+    "started",
+    "finished",
+    "verdict",
+    "over_budget",
+    "stages",
+    "flakes",
+    "quarantined",
+    "coverage",
+    "vulns"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "ci-cd-gate/v1" },
+    "mode": {
+      "title": "full runs the eight stages past a failure; fast runs setup, lint, typecheck and unit, and stops at the first failure.",
+      "enum": ["full", "fast"]
+    },
+    "commit": {
+      "title": "The commit the gate ran for; null when git cannot name it.",
+      "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }]
+    },
+    "started": { "$ref": "#/$defs/time" },
+    "finished": { "$ref": "#/$defs/time" },
+    "verdict": { "enum": ["pass", "fail"] },
+    "over_budget": {
+      "title": "Fast mode: whether the run took longer than its budget. Full mode: null.",
+      "anyOf": [{ "type": "boolean" }, { "type": "null" }]
+    },
+    "stages": {
+      "title": "The stages of the mode, in the order they run.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/stage" }
+    },
+    "flakes": {
+      "title": "The tests that failed and then passed in the rerun.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/flake" }
+    },
+    "quarantined": {
+      "title": "The quarantined tests that failed; their result does not count.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/quarantined" }
+    },
+    "coverage": {
+      "title": "The coverage stage's figures, when it ran.",
+      "anyOf": [{ "$ref": "#/$defs/coverage" }, { "type": "null" }]
+    },
+    "vulns": {
+      "title": "The vulns stage's ci-cd-vulns/v1 report, when it ran.",
+      "anyOf": [{ "$ref": "#/$defs/vulns" }, { "type": "null" }]
+    }
+  },
+  "$defs": {
+    "time": {
+      "title": "A UTC time as JavaScript's toISOString writes it.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "stage-name": {
+      "enum": ["setup", "lint", "typecheck", "unit", "integration", "e2e", "coverage", "vulns"]
+    },
+    "test-stage-name": { "enum": ["unit", "integration", "e2e"] },
+    "stage": {
+      "description": "a stage holds name, status, reason, seconds, exit_code and reran",
+      "type": "object",
+      "required": ["name", "status", "reason", "seconds", "exit_code", "reran"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/stage-name" },
+        "status": {
+          "title": "not_run: fast mode stopped at an earlier stage's failure.",
+          "enum": ["pass", "fail", "skip", "not_run"]
+        },
+        "reason": {
+          "title": "Why a skipped stage did not run; null for any other status.",
+          "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+        },
+        "seconds": {
+          "title": "How long the stage ran; null when it did not run.",
+          "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }]
+        },
+        "exit_code": {
+          "title": "The exit code the stage's commands, or its built-in check, ended with; null when none did.",
+          "anyOf": [{ "type": "integer" }, { "type": "null" }]
+        },
+        "reran": {
+          "title": "Whether a failed test stage ran a second time.",
+          "type": "boolean"
+        }
+      }
+    },
+    "flake": {
+      "description": "a flake holds its stage and its test id",
+      "type": "object",
+      "required": ["stage", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "stage": { "$ref": "#/$defs/test-stage-name" },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "quarantined": {
+      "description": "a quarantined test holds its stage, its test id and its bug",
+      "type": "object",
+      "required": ["stage", "id", "bug"],
+      "additionalProperties": false,
+      "properties": {
+        "stage": { "$ref": "#/$defs/test-stage-name" },
+        "id": { "type": "string", "minLength": 1 },
+        "bug": { "type": "string", "minLength": 1 }
+      }
+    },
+    "coverage": {
+      "description": "coverage holds changed_lines, threshold, total and floor",
+      "type": "object",
+      "required": ["changed_lines", "threshold", "total", "floor"],
+      "additionalProperties": false,
+      "properties": {
+        "changed_lines": { "type": "number", "minimum": 0, "maximum": 100 },
+        "threshold": { "type": "number", "minimum": 0, "maximum": 100 },
+        "total": { "type": "number", "minimum": 0, "maximum": 100 },
+        "floor": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "vulns": {
+      "description": "vulns is a ci-cd-vulns/v1 report",
+      "type": "object",
+      "required": ["schema"],
+      "properties": {
+        "schema": { "const": "ci-cd-vulns/v1" }
+      }
+    }
+  }
+}

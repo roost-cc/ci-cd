@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "project": { "name": "gate-v2-fast" },
+  "promotion": "queue",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "commands": ["echo stage-ran-setup"],
+      "lockfiles": ["deps.lock"]
+    },
+    "lint": { "commands": ["echo stage-ran-lint"] },
+    "typecheck": { "commands": ["echo stage-ran-typecheck", "test ! -e typecheck-fails"] },
+    "unit": {
+      "commands": [
+        "echo stage-ran-unit",
+        "sleep ${UNIT_SLEEP:-0}",
+        "mkdir -p reports && printf '<testsuites/>\\n' >reports/unit.xml && printf 'end_of_record\\n' >reports/unit.lcov"
+      ],
+      "reports": { "junit": "reports/unit.xml", "coverage": "reports/unit.lcov" }
+    },
+    "integration": {
+      "commands": ["echo stage-ran-integration"],
+      "reports": { "junit": "reports/integration.xml", "coverage": "reports/integration.lcov" }
+    },
+    "e2e": { "skip": "no browser or CLI flow to drive" },
+    "coverage": { "changed_lines": 70, "floor": 60, "exclude": [] },
+    "vulns": { "fail_on": "high" }
+  }
+}

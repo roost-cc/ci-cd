@@ -72,5 +72,5 @@ fi
 
 sed "s#@DIR@#$dir#g" "$output"
 code=0
-if rg --quiet --fixed-strings max_severity "$output"; then code=1; fi
+if grep -qF max_severity "$output"; then code=1; fi
 exit "${FAKE_OSV_EXIT:-$code}"

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "tests": [
+    { "id": "tests/unit/cart.test.js::adds an item", "bug": "#123" },
+    { "id": "tests.test_api.TestLogin::test_expired_token", "bug": "https://forge.example/acme/app/issues/7" }
+  ]
+}

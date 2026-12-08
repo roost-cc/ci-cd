@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "project": { "name": "gate-v2-valid" },
+  "targets": { "local": {} },
+  "platforms": ["linux/amd64"],
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "actions": {
+    "build": { "commands": ["echo build"] }
+  },
+  "stages": {
+    "setup": {
+      "commands": ["echo setup"],
+      "lockfiles": ["package-lock.json"]
+    },
+    "lint": { "commands": ["echo lint"] },
+    "typecheck": { "skip": "no type checker: the fixture is plain JavaScript" },
+    "unit": {
+      "commands": ["echo unit"],
+      "reports": {
+        "junit": "reports/unit.xml",
+        "coverage": "reports/unit.lcov"
+      }
+    },
+    "integration": {
+      "helpers": { "node": [{ "manager": "npm", "script": "test:integration" }] },
+      "working_directory": "app",
+      "reports": {
+        "junit": "reports/integration.xml",
+        "coverage": "reports/integration.info"
+      }
+    },
+    "e2e": { "skip": "no browser or CLI flow to drive" },
+    "coverage": {
+      "changed_lines": 70,
+      "floor": 62.5,
+      "exclude": ["app/vendor/**"]
+    },
+    "vulns": { "fail_on": "high" }
+  }
+}

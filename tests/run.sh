@@ -9,13 +9,18 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 GIT_CEILING_DIRECTORIES=$(CDPATH= cd -- "$ROOT/tests" && pwd -P)
 export GIT_CEILING_DIRECTORIES
 # This suite runs in ci-cd's own pre-push hook, which sets these. A failing gate
-# must not find this clone through them and write a record into its .git.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF
+# must not find this clone through them and write a record into its .git. A
+# gate that runs this suite as a stage sets CI_ARTIFACTS_DIR: the suite's gates
+# must not write their reports there.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF PRE_COMMIT_FROM_REF CI_ARTIFACTS_DIR
 
 TMP_ROOT=${TMPDIR:-/tmp}/ci-cd-tests.$$
 ARTIFACTS_DIR="$TMP_ROOT/artifacts"
 mkdir -p "$ARTIFACTS_DIR"
 trap 'rm -rf "$TMP_ROOT"' EXIT
+
+# The npm dependencies of the version 2 code paths (package.json).
+npm ci --prefix "$ROOT" --no-audit --no-fund --loglevel=error
 
 # This clone's own records: the suite must add none (see the end).
 OWN_CHECKS="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/ci-cd/checks"
@@ -54,7 +59,7 @@ run_ci toolchain-selected run format --target ci >/tmp/ci-cd-toolchain-format.ou
 assert_contains /tmp/ci-cd-toolchain-format.out "profile-format"
 run_ci toolchain-selected run lint --target ci >/tmp/ci-cd-toolchain-lint.out
 assert_contains /tmp/ci-cd-toolchain-lint.out "explicit-lint"
-if rg --fixed-strings "profile-lint" /tmp/ci-cd-toolchain-lint.out >/dev/null; then
+if grep -F "profile-lint" /tmp/ci-cd-toolchain-lint.out >/dev/null; then
   fail "explicit action should override selected toolchain action"
 fi
 run_ci auto-node validate --target ci
@@ -65,7 +70,7 @@ printf 'test: detection by default and no-target warnings\n'
 run_ci empty-repo-minimal validate
 run_ci empty-repo-minimal run lint >/tmp/ci-cd-no-targets.out 2>/tmp/ci-cd-no-targets.err
 assert_contains /tmp/ci-cd-no-targets.err "no lint targets found"
-if rg --fixed-strings "action=lint" /tmp/ci-cd-no-targets.out >/dev/null; then
+if grep -F "action=lint" /tmp/ci-cd-no-targets.out >/dev/null; then
   fail "no-target run should not print the action banner"
 fi
 run_ci empty-repo-minimal explain lint >/tmp/ci-cd-no-targets-explain.out 2>&1
@@ -85,7 +90,7 @@ assert_contains /tmp/ci-cd-detected-python-list.out "lint"
 
 run_ci detection-disabled run lint >/tmp/ci-cd-detection-disabled.out 2>/tmp/ci-cd-detection-disabled.err
 assert_contains /tmp/ci-cd-detection-disabled.err "no lint targets found"
-if rg --fixed-strings "npm" /tmp/ci-cd-detection-disabled.out /tmp/ci-cd-detection-disabled.err >/dev/null; then
+if grep -F "npm" /tmp/ci-cd-detection-disabled.out /tmp/ci-cd-detection-disabled.err >/dev/null; then
   fail "disabled detection should not resolve the node toolchain"
 fi
 run_ci detection-disabled run test >/tmp/ci-cd-detection-disabled-test.out
@@ -200,6 +205,121 @@ fi
 assert_contains /tmp/ci-cd-default-tool.out "selected toolchain 'team:missing-tool'"
 assert_contains /tmp/ci-cd-default-tool.out "override actions.lint"
 
+printf 'test: validate checks a version 2 file against its schema\n'
+(
+  V2_DIR="$TMP_ROOT/v2"
+  mkdir -p "$V2_DIR"
+  run_ci gate-v2-valid validate --target local --platform linux/amd64 >"$V2_DIR/valid.out"
+  assert_contains "$V2_DIR/valid.out" "ci-cd: config valid:"
+
+  # Each file of gate-v2-invalid breaks one rule: validate refuses it with
+  # exactly one error, which names the path at fault.
+  refuses() {
+    if run_ci gate-v2-invalid validate --config "$1.json" >"$V2_DIR/$1.out" 2>&1; then
+      fail "validate must refuse gate-v2-invalid/$1.json"
+    fi
+    assert_contains "$V2_DIR/$1.out" "- $2"
+    test "$(grep -c '^- ' "$V2_DIR/$1.out")" = 1 || fail "expected one error for $1.json: $(cat "$V2_DIR/$1.out")"
+  }
+  refuses stage-neither-commands-nor-skip 'stages.lint.commands: is required'
+  refuses stage-skip-and-commands 'stages.typecheck.commands: is not allowed here'
+  # A stage that runs commands runs at least one, and takes only the fields of Design §1.
+  refuses stage-empty-commands 'stages.lint.commands: must NOT have fewer than 1 items'
+  refuses stage-empty-helpers 'stages.lint.helpers: must NOT have fewer than 1 properties'
+  refuses stage-empty-helper-list 'stages.lint.helpers.node: must NOT have fewer than 1 items'
+  refuses stage-skip-if-missing 'stages.lint.skip_if_missing: is not allowed here'
+  refuses stage-custom 'stages.lint.custom: is not allowed here'
+  refuses stage-mistyped-key 'stages.lint.working_dir: is not allowed here'
+  refuses setup-target-required 'stages.setup.target_required: is not allowed here'
+  refuses test-stage-artifacts 'stages.unit.artifacts: is not allowed here'
+  refuses missing-stage 'stages.e2e: is required'
+  refuses test-stage-no-junit 'stages.unit.reports.junit: is required'
+  refuses test-stage-no-coverage 'stages.integration.reports.coverage: is required'
+  refuses setup-no-lockfiles 'stages.setup.lockfiles: is required'
+  refuses no-promotion 'promotion: is required'
+  refuses no-quarantine 'quarantine: is required'
+  refuses coverage-no-floor 'stages.coverage.floor: is required'
+  refuses actions-test 'actions.test: version 2 declares'
+  refuses top-level-vulns 'vulns: version 2 declares vulns as stages.vulns'
+  refuses mixed-coverage-formats 'stages: all test stages write one coverage format'
+  # A command, a script, a skip reason or a name of spaces and line breaks is blank.
+  refuses stage-blank-command 'stages.lint.commands[0]: must not be blank'
+  refuses stage-blank-required-tool 'stages.lint.required_tools[0]: must not be blank'
+  refuses stage-blank-required-env 'stages.lint.required_env[0]: must not be blank'
+  refuses stage-blank-command-object 'stages.lint.commands[0].command: must not be blank'
+  refuses stage-blank-helper-script 'stages.lint.helpers.node[0].script: must not be blank'
+  refuses stage-blank-skip 'stages.lint.skip: must not be blank'
+  refuses blank-detect-file 'toolchains.x.detect.files[0]: must not be blank'
+  refuses blank-toolchain-name 'toolchains[" "]: must not be blank'
+  refuses blank-action-name 'actions[" "]: must not be blank'
+  refuses blank-project-name 'project.name: must not be blank'
+
+  # promotion queue: the queue lands the repo's changes (v1 and v2).
+  printf '{ "version": 1, "project": { "name": "queue" }, "promotion": "queue", "actions": {} }\n' >"$V2_DIR/queue-v1.json"
+  "$ROOT/bin/ci" validate --config "$V2_DIR/queue-v1.json"
+  node -e '
+    const fs = require("node:fs");
+    const config = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    fs.writeFileSync(process.argv[2], JSON.stringify({ ...config, promotion: "queue" }));
+  ' "$ROOT/tests/fixtures/gate-v2-valid/.ci-cd.json" "$V2_DIR/queue-v2.json"
+  "$ROOT/bin/ci" validate --config "$V2_DIR/queue-v2.json"
+
+  # The quarantine list has its own schema.
+  quarantine_errors() {
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      const { validateQuarantine } = await import(process.argv[1]);
+      for (const line of await validateQuarantine(JSON.parse(readFileSync(process.argv[2], "utf8")))) console.log(line);
+    ' "$ROOT/lib/schemas.mjs" "$ROOT/tests/fixtures/quarantine/$1.json"
+  }
+  quarantine_errors valid >"$V2_DIR/quarantine-valid.out"
+  test ! -s "$V2_DIR/quarantine-valid.out" || fail "a valid quarantine list has no errors: $(cat "$V2_DIR/quarantine-valid.out")"
+  quarantine_errors no-bug >"$V2_DIR/quarantine-no-bug.out"
+  assert_contains "$V2_DIR/quarantine-no-bug.out" "tests[0].bug: is required"
+  quarantine_errors blank-bug >"$V2_DIR/quarantine-blank-bug.out"
+  assert_contains "$V2_DIR/quarantine-blank-bug.out" "tests[0].bug: must not be blank"
+) || exit 1
+
+printf 'test: without node_modules, version 1 runs and version 2 names npm ci\n'
+(
+  # A copy of ci-cd with no node_modules, outside this checkout: node looks for
+  # a package in every parent directory, and one of this checkout's may hold it.
+  NM_DIR="$TMP_ROOT/no-node-modules"
+  mkdir -p "$NM_DIR/ci-cd"
+  cp -R "$ROOT/bin" "$ROOT/lib" "$ROOT/schema" "$ROOT/package.json" "$NM_DIR/ci-cd/"
+  COPY=$(CDPATH= cd -- "$NM_DIR/ci-cd" && pwd -P)
+  copy_ci() {
+    fixture=$1
+    shift
+    "$COPY/bin/ci" "$@" --working-directory "$ROOT/tests/fixtures/$fixture"
+  }
+  set +e
+  copy_ci gate-promotion-pre-push validate >"$NM_DIR/v1-validate.out" 2>&1
+  v1_validate=$?
+  copy_ci gate-promotion-pre-push gate --target local --platform linux/amd64 >"$NM_DIR/v1-gate.out" 2>&1
+  v1_gate=$?
+  copy_ci gate-v2-valid validate >"$NM_DIR/v2-validate.out" 2>&1
+  v2_validate=$?
+  # The run fails before it writes a gate result, and leaves none of an earlier run.
+  mkdir -p "$NM_DIR/artifacts/gate"
+  printf '{}\n' >"$NM_DIR/artifacts/gate/gate.json"
+  env CI_ARTIFACTS_DIR="$NM_DIR/artifacts" "$COPY/bin/ci" gate --working-directory "$ROOT/tests/fixtures/gate-v2-valid" \
+    >"$NM_DIR/v2-gate.out" 2>&1
+  v2_gate=$?
+  set -e
+  test ! -e "$NM_DIR/artifacts/gate/gate.json" || fail "v2 gate without node_modules must leave no earlier gate.json"
+
+  hint="ci-cd: v2 needs its npm dependencies: npm ci --prefix $COPY"
+  test "$v1_validate" -eq 0 || fail "v1 validate needs no node_modules: $(cat "$NM_DIR/v1-validate.out")"
+  test "$v1_gate" -eq 0 || fail "v1 gate needs no node_modules: $(cat "$NM_DIR/v1-gate.out")"
+  assert_contains "$NM_DIR/v1-gate.out" "gate-ran-test"
+  test "$v2_validate" -eq 1 || fail "v2 validate without node_modules must exit 1, got $v2_validate"
+  test "$(cat "$NM_DIR/v2-validate.out")" = "$hint" || fail "expected only '$hint', got: $(cat "$NM_DIR/v2-validate.out")"
+  test "$v2_gate" -eq 1 || fail "v2 gate without node_modules must exit 1, got $v2_gate"
+  test "$(grep -cF 'npm ci --prefix' "$NM_DIR/v2-gate.out")" = 1 || fail "expected one npm ci line"
+  assert_contains "$NM_DIR/v2-gate.out" "$hint"
+) || exit 1
+
 printf 'test: gate runs the declared subset of {lint,typecheck,test}\n'
 run_ci gate-test-only gate --target local --platform linux/amd64 >/tmp/ci-cd-gate-test-only.out
 assert_contains /tmp/ci-cd-gate-test-only.out "gate actions: test"
@@ -210,10 +330,10 @@ run_ci gate-lint-and-test gate --target local --platform linux/amd64 >/tmp/ci-cd
 assert_contains /tmp/ci-cd-gate-both.out "gate actions: lint, test"
 assert_contains /tmp/ci-cd-gate-both.out "gate-ran-lint"
 assert_contains /tmp/ci-cd-gate-both.out "gate-ran-test"
-if rg --fixed-strings "gate-ran-format" /tmp/ci-cd-gate-both.out >/dev/null; then
+if grep -F "gate-ran-format" /tmp/ci-cd-gate-both.out >/dev/null; then
   fail "gate must not run the format action (it mutates)"
 fi
-if rg --fixed-strings "gate-ran-build" /tmp/ci-cd-gate-both.out >/dev/null; then
+if grep -F "gate-ran-build" /tmp/ci-cd-gate-both.out >/dev/null; then
   fail "gate must not run the build action (wrong stage for pre-push)"
 fi
 
@@ -224,10 +344,10 @@ assert_contains /tmp/ci-cd-gate-empty.out "no gate actions declared"
 # the auto-detected node:npm profile's lint/test leak into the gate.
 run_ci gate-detected-not-declared gate --target local --platform linux/amd64 >/tmp/ci-cd-gate-detected.out 2>&1
 assert_contains /tmp/ci-cd-gate-detected.out "no gate actions declared"
-if rg --fixed-strings "gate-detected-test-should-not-run" /tmp/ci-cd-gate-detected.out >/dev/null; then
+if grep -F "gate-detected-test-should-not-run" /tmp/ci-cd-gate-detected.out >/dev/null; then
   fail "gate must not run a detected-but-undeclared action"
 fi
-if rg "Missing script|npm run|action=lint|action=test" /tmp/ci-cd-gate-detected.out >/dev/null; then
+if grep -E "Missing script|npm run|action=lint|action=test" /tmp/ci-cd-gate-detected.out >/dev/null; then
   fail "gate must not resolve detected toolchain actions"
 fi
 
@@ -613,6 +733,9 @@ printf 'test: gate leaves a record when it fails\n'
   assert_contains "$LOG" "gate-ran-lint"
   assert_contains "$GATE_DIR/failing.out" "ci-cd: gate fail: "
   assert_no_tmp
+  # Reports and gate.json are version 2's: a version 1 gate writes neither.
+  test ! -e "$GATE_DIR/failing/.git/ci-cd/gate" || fail "a version 1 gate must write no reports directory"
+  assert_not_contains 'ci-cd: stage |gate.json' "$GATE_DIR/failing.out"
   # A failing step that exits 3, so a test can tell the step's exit code from
   # the 1 of a gate that failed by itself.
   cat >"$GATE_DIR/exit3.json" <<'EOF'
@@ -634,14 +757,14 @@ EOF
   : >"$GATE_DIR/passing/.git/ci-cd"
   run_gate passing
   test "$GATE_CODE" -eq 0 || fail "a passing gate must exit 0 without a checks directory: $(cat "$GATE_DIR/passing.out")"
-  assert_not_contains '^\s+at ' "$GATE_DIR/passing.out"
+  assert_not_contains '^[[:space:]]+at ' "$GATE_DIR/passing.out"
   gate_repo nodir "$GATE_DIR/exit3.json"
   : >"$GATE_DIR/nodir/.git/ci-cd"
   run_gate nodir
   test "$GATE_CODE" -eq 3 || fail "the gate must exit 3, got $GATE_CODE: $(cat "$GATE_DIR/nodir.out")"
   assert_contains "$GATE_DIR/nodir.out" "gate-ran-lint"
   assert_contains "$GATE_DIR/nodir.out" "ci-cd: gate wrote no record: "
-  assert_not_contains '^\s+at ' "$GATE_DIR/nodir.out"
+  assert_not_contains '^[[:space:]]+at ' "$GATE_DIR/nodir.out"
 
   # A push names the pushed commit, not HEAD.
   gate_repo pushed "$ROOT/tests/fixtures/gate-failing/.ci-cd.json"
@@ -735,7 +858,7 @@ EOF
     test "$GATE_CODE" -eq 3 || fail "$broken: the gate must exit 3, got $GATE_CODE: $(cat "$GATE_DIR/unwritable.out")"
     assert_contains "$GATE_DIR/unwritable.out" "gate-ran-lint"
     assert_contains "$GATE_DIR/unwritable.out" "ci-cd: gate wrote no record: "
-    assert_not_contains '^\s+at ' "$GATE_DIR/unwritable.out"
+    assert_not_contains '^[[:space:]]+at ' "$GATE_DIR/unwritable.out"
     assert_no_tmp
     test ! -f "$RECORD" || fail "$broken: a gate that says it wrote no record wrote one"
     rm -rf "$RECORD" "$LOG"
@@ -821,7 +944,7 @@ printf 'test: gate reads .ci-cd.json promotion\n'
   if "$ROOT/bin/ci" validate --config "$PROMO_DIR/bad.json" >"$PROMO_DIR/bad.out" 2>&1; then
     fail "validate must refuse an unknown promotion"
   fi
-  assert_contains "$PROMO_DIR/bad.out" "promotion must be one of pre-push-gate, check-record; got 'x'."
+  assert_contains "$PROMO_DIR/bad.out" "promotion must be one of pre-push-gate, check-record, queue; got 'x'."
   run_ci gate-promotion-check-record validate $gate
   run_ci gate-promotion-pre-push validate $gate
 
@@ -1906,6 +2029,788 @@ aged overdue-fix --fix
 assert_no_upgrade overdue
 test "$COMPARE_CODE" -eq 0 || fail "--fix must not fail on an overdue finding"
 assert_contains "$COMPARE_DIR/overdue-fix.out" "waiting golang.org/x/net overdue"
+
+printf 'test: a coverage figure prints cut to two decimals, never over its value\n'
+# For every share of up to 1000 lines, the printed figure is the exact
+# percentage cut to two decimals, computed in integers.
+node --input-type=module -e '
+  const { formatPercent } = await import(process.argv[1]);
+  for (let lines = 1; lines <= 1000; lines += 1) {
+    for (let covered = 0; covered <= lines; covered += 1) {
+      const hundredths = (covered * 10000 - ((covered * 10000) % lines)) / lines;
+      const printed = formatPercent((covered * 100) / lines);
+      if (printed !== `${hundredths / 100}%`) {
+        console.error(`${covered} of ${lines} lines printed as ${printed}, not ${hundredths / 100}%`);
+        process.exit(1);
+      }
+    }
+  }
+  for (const [figure, printed] of [[1e-7, "0%"], [0.00999, "0%"], [100, "100%"], [99.999, "99.99%"]]) {
+    if (formatPercent(figure) !== printed) {
+      console.error(`${figure} printed as ${formatPercent(figure)}, not ${printed}`);
+      process.exit(1);
+    }
+  }
+' "$ROOT/lib/coverage.mjs" || fail "formatPercent must cut each figure to two decimals"
+
+printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
+(
+  STAGES_DIR="$TMP_ROOT/stages"
+  mkdir -p "$STAGES_DIR/tmp"
+  # The vulns stage scans with the fake osv-scanner, which finds no lockfiles.
+  # The coverage stage runs the fake diff-cover, whose figures `covered` sets.
+  PATH="$ROOT/tests/fixtures/coverage-tools/bin:$OSV_PATH"
+  XDG_CACHE_HOME=$(fresh_cache stages)
+  FAKE_DIFF_COVER_DIR="$STAGES_DIR/diff-cover"
+  export PATH XDG_CACHE_HOME FAKE_DIFF_COVER_DIR
+  mkdir -p "$FAKE_DIFF_COVER_DIR"
+  # The fake diff-cover reports $1 of 100 changed lines and $2 of 100 lines in
+  # total as covered, also for each report on its own, and forgets the
+  # arguments of earlier runs.
+  covered() {
+    printf '{"total_num_lines": 100, "total_num_violations": %s}\n' $((100 - $1)) >|"$FAKE_DIFF_COVER_DIR/changed.json"
+    printf '{"total_num_lines": 100, "total_num_violations": %s}\n' $((100 - $2)) >|"$FAKE_DIFF_COVER_DIR/total.json"
+    rm -f "$FAKE_DIFF_COVER_DIR/unit.json" "$FAKE_DIFF_COVER_DIR/integration.json"
+    : >|"$FAKE_DIFF_COVER_DIR/args"
+  }
+  covered 100 100
+  # Makes the repo $1 from the fixture $2, with origin/main and origin/HEAD on
+  # its first commit.
+  v2_repo() {
+    cp -R "$ROOT/tests/fixtures/$2" "$STAGES_DIR/$1"
+    git init -q -b main "$STAGES_DIR/$1"
+    git_commit "$STAGES_DIR/$1" init
+    git -C "$STAGES_DIR/$1" update-ref refs/remotes/origin/main HEAD
+    git -C "$STAGES_DIR/$1" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  }
+  # Applies the JS statements $2 to the repo $1's .ci-cd.json, as `c`.
+  edit_config() {
+    node -e '
+      const fs = require("node:fs");
+      const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      eval(process.argv[2]);
+      fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+    ' "$STAGES_DIR/$1/.ci-cd.json" "$2"
+  }
+  # Runs `ci gate $2...` in the repo $1; sets V2_CODE, the output in $1.out,
+  # HEAD and RESULT, the gate.json of HEAD.
+  v2_gate() {
+    repo=$1
+    shift
+    set +e
+    "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/$repo" "$@" >|"$STAGES_DIR/$repo.out" 2>&1
+    V2_CODE=$?
+    set -e
+    HEAD=$(git -C "$STAGES_DIR/$repo" rev-parse HEAD)
+    RESULT="$STAGES_DIR/$repo/.git/ci-cd/gate/$HEAD/gate.json"
+  }
+  assert_code() {
+    test "$V2_CODE" -eq "$1" || fail "$2 must exit $1, got $V2_CODE: $(cat "$STAGES_DIR/$repo.out")"
+  }
+  assert_gate_schema() {
+    node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      const { validateGate } = await import(process.argv[1]);
+      const errors = await validateGate(JSON.parse(readFileSync(process.argv[2], "utf8")));
+      if (errors.length > 0) {
+        console.error(errors.join("\n"));
+        process.exit(1);
+      }
+    ' "$ROOT/lib/schemas.mjs" "$1" || fail "$1 must match schema/ci-cd-gate.schema.json"
+  }
+  # gate.json at $1 lists the stages $2, as name:status, in order.
+  assert_stages() {
+    assert_json "$1" "r.stages.map((s) => s.name + ':' + s.status).join(' ') === '$2'"
+  }
+  # Line $1 of the fake diff-cover's arguments in the directory $2 (default
+  # FAKE_DIFF_COVER_DIR), with each run's own reports directory (<dir>.run-XXXXXX)
+  # named as the reports directory it becomes.
+  diff_cover_args() {
+    sed -n "$1p" "${2:-$FAKE_DIFF_COVER_DIR}/args" | sed -E 's/[.]run-[A-Za-z0-9]{6}//g'
+  }
+
+  # Full mode: every stage runs past the failed lint, in order; each skip prints its reason.
+  v2_repo full gate-v2-full
+  covered 69 80
+  v2_gate full --mode full
+  assert_code 1 "a full gate with a failed stage"
+  assert_gate_schema "$RESULT"
+  assert_stages "$RESULT" 'setup:pass lint:fail typecheck:skip unit:pass integration:pass e2e:skip coverage:fail vulns:pass'
+  assert_json "$RESULT" "r.mode === 'full' && r.verdict === 'fail' && r.over_budget === null && r.commit === '$HEAD'"
+  assert_json "$RESULT" "r.stages[1].exit_code === 3 && r.stages[2].reason === 'no type checker: the fixture is plain shell'"
+  assert_json "$RESULT" "r.stages[2].seconds === null && r.stages[2].exit_code === null && r.stages[3].exit_code === 0"
+  assert_json "$RESULT" "r.vulns.schema === 'ci-cd-vulns/v1' && r.vulns.status === 'no-lockfiles' && r.stages[7].exit_code === 0"
+  assert_json "$RESULT" "r.flakes.length === 0 && r.quarantined.length === 0 && r.coverage.changed_lines === 69"
+  for line in 'stage-ran-setup' 'stage-ran-unit' 'stage-ran-integration' \
+    'ci-cd: stage typecheck: skip: no type checker: the fixture is plain shell' \
+    'ci-cd: stage e2e: skip: no browser or CLI flow to drive' \
+    'ci-cd: coverage: changed lines 69% (threshold 70%), total 80% (floor 60%)' \
+    "ci-cd: gate failed on 'lint', 'coverage'" \
+    "ci-cd: gate result: $RESULT"; do
+    assert_contains "$STAGES_DIR/full.out" "$line"
+  done
+  order=$(grep -oE '^ci-cd: stage [a-z0-9]+' "$STAGES_DIR/full.out" | cut -d ' ' -f 3 | uniq | tr '\n' ' ')
+  test "$order" = 'setup lint typecheck unit integration e2e coverage vulns ' || fail "the stages must run in order: $order"
+  # The reports, by stage; a .info report is LCOV.
+  for file in unit/junit.xml unit/coverage.lcov integration/junit.xml integration/coverage.lcov; do
+    assert_file_exists "$(dirname "$RESULT")/$file"
+  done
+  # The check record keeps its shape, with the started stages in steps.
+  assert_json "$STAGES_DIR/full/.git/ci-cd/checks/$HEAD.json" \
+    "r.by === 'gate' && r.verdict === 'fail' && r.exit_code === 1 && r.error === null && r.vulns.schema === 'ci-cd-vulns/v1'"
+  assert_json "$STAGES_DIR/full/.git/ci-cd/checks/$HEAD.json" \
+    "JSON.stringify(r.steps) === JSON.stringify(['setup', 'lint', 'unit', 'integration', 'coverage', 'vulns'])"
+
+  # With CI_ARTIFACTS_DIR, the reports directory is $CI_ARTIFACTS_DIR/gate.
+  (
+    export CI_ARTIFACTS_DIR="$STAGES_DIR/artifacts"
+    v2_gate full --mode full
+    assert_code 1 "a full gate with CI_ARTIFACTS_DIR"
+    assert_gate_schema "$CI_ARTIFACTS_DIR/gate/gate.json"
+    assert_file_exists "$CI_ARTIFACTS_DIR/gate/integration/coverage.lcov"
+  ) || exit 1
+  # The published reports directory follows the umask, in both places, so
+  # another user (an artifact upload) can read it.
+  (
+    umask 002
+    v2_gate full --mode full
+    test "$(stat -c %a "$(dirname "$RESULT")")" = 775 ||
+      fail "the reports directory must follow the umask: $(stat -c %a "$(dirname "$RESULT")")"
+    export CI_ARTIFACTS_DIR="$STAGES_DIR/artifacts-umask"
+    v2_gate full --mode full
+    test "$(stat -c %a "$CI_ARTIFACTS_DIR/gate")" = 775 ||
+      fail "\$CI_ARTIFACTS_DIR/gate must follow the umask: $(stat -c %a "$CI_ARTIFACTS_DIR/gate")"
+  ) || exit 1
+  # A file or a symlink at $CI_ARTIFACTS_DIR/gate fails the gate before any stage.
+  (
+    export CI_ARTIFACTS_DIR="$STAGES_DIR/artifacts-not-dir"
+    mkdir -p "$CI_ARTIFACTS_DIR/elsewhere"
+    for make in ': >"$CI_ARTIFACTS_DIR/gate"' 'ln -s elsewhere "$CI_ARTIFACTS_DIR/gate"'; do
+      rm -f "$CI_ARTIFACTS_DIR/gate"
+      eval "$make"
+      v2_gate full --mode full
+      assert_code 1 "a gate whose reports directory is not a directory ($make)"
+      assert_contains "$STAGES_DIR/full.out" "ci-cd: the gate's reports directory $CI_ARTIFACTS_DIR/gate is not a directory"
+      assert_not_contains 'stage-ran-' "$STAGES_DIR/full.out"
+    done
+  ) || exit 1
+  # Without git and CI_ARTIFACTS_DIR, there is no place for the reports.
+  if "$ROOT/bin/ci" gate --working-directory "$ROOT/tests/fixtures/gate-v2-full" >"$STAGES_DIR/no-place.out" 2>&1; then
+    fail "a version 2 gate without a place for its reports must fail"
+  fi
+  assert_contains "$STAGES_DIR/no-place.out" "ci-cd: the gate's reports need a git checkout or CI_ARTIFACTS_DIR: "
+  assert_not_contains 'stage-ran-' "$STAGES_DIR/no-place.out"
+
+  # A pass writes gate.json too. Without --mode and without a push, the gate is full.
+  edit_config full 'c.stages.lint.commands = ["echo stage-ran-lint"]; c.stages.coverage = { skip: "no coverage in this case" }'
+  v2_gate full
+  assert_code 0 "a full gate whose stages pass"
+  assert_gate_schema "$RESULT"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:skip vulns:pass'
+  assert_json "$RESULT" "r.verdict === 'pass' && r.mode === 'full'"
+  assert_contains "$STAGES_DIR/full.out" "ci-cd: gate passed"
+
+  # A failed test stage keeps the reports it wrote.
+  edit_config full 'c.stages.unit.commands.push("exit 4")'
+  v2_gate full
+  assert_code 1 "a failed unit stage"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].exit_code === 4"
+  assert_file_exists "$(dirname "$RESULT")/unit/coverage.lcov"
+  # A stage whose commands pass fails without its report, even when an earlier run left one.
+  edit_config full 'c.stages.unit.commands.splice(-2)'
+  v2_gate full
+  assert_code 1 "a unit stage without its coverage report"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].exit_code === 0"
+  assert_contains "$STAGES_DIR/full.out" "Declared artifact is missing after successful action: reports/unit.lcov"
+
+  # The coverage stage: changed lines at the threshold pass, one under it fails.
+  v2_repo cov gate-v2-full
+  edit_config cov 'c.stages.lint.commands = ["true"]; c.stages.coverage.exclude = ["app/vendor/**", "gen/**"]'
+  git_commit "$STAGES_DIR/cov" exclude
+  cov_base=$(git -C "$STAGES_DIR/cov" rev-parse origin/main)
+  covered 70 60
+  v2_gate cov --mode full
+  assert_code 0 "changed lines at the threshold and a total at the floor"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "JSON.stringify(r.coverage) === JSON.stringify({ changed_lines: 70, threshold: 70, total: 60, floor: 60 })"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 70% (threshold 70%), total 60% (floor 60%)'
+  # Both runs get every collected report, every exclude glob and the ignore
+  # options; the first compares with the base, the second with the empty tree.
+  cov_reports="$(dirname "$RESULT")/unit/coverage.lcov $(dirname "$RESULT")/integration/coverage.lcov"
+  cov_options='--exclude app/vendor/** gen/** --ignore-staged --ignore-unstaged'
+  test "$(diff_cover_args 1)" = \
+    "$cov_reports $cov_options --compare-branch=$cov_base --format json:$(dirname "$RESULT")/coverage/changed.json" ||
+    fail "the changed-line run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  test "$(diff_cover_args 2)" = \
+    "$cov_reports $cov_options --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total.json" ||
+    fail "the total run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  assert_file_exists "$(dirname "$RESULT")/coverage/total.json"
+
+  covered 69 100
+  v2_gate cov --mode full
+  assert_code 1 "changed lines under the threshold"
+  assert_gate_schema "$RESULT"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:fail vulns:pass'
+  assert_json "$RESULT" "r.coverage.changed_lines === 69 && r.coverage.total === 100"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines under the threshold'
+
+  # A total under the floor fails; the output names both figures and both limits.
+  covered 100 59
+  v2_gate cov --mode full
+  assert_code 1 "a total under the floor"
+  assert_json "$RESULT" "JSON.stringify(r.coverage) === JSON.stringify({ changed_lines: 100, threshold: 70, total: 59, floor: 60 })"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 100% (threshold 70%), total 59% (floor 60%)'
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: total under the floor'
+  assert_not_contains 'under the threshold' "$STAGES_DIR/cov.out"
+
+  # A figure is lines covered over lines counted, never rounded up to the
+  # limit; no changed line counted is 100%.
+  covered 100 100
+  printf '{"total_num_lines": 1000, "total_num_violations": 301}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
+  v2_gate cov --mode full
+  assert_code 1 "69.9% of the changed lines"
+  assert_json "$RESULT" "r.coverage.changed_lines === 69.9 && r.coverage.total === 100"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: changed lines 69.9% (threshold 70%), total 100% (floor 60%)'
+  # a figure equal to a one-decimal floor prints as the floor, and one just
+  # under it prints under it, for the changed lines and for the total.
+  edit_config cov 'c.stages.coverage.changed_lines = 70.1; c.stages.coverage.floor = 70.1'
+  # Each row: the figure that differs from 701 of 1000 lines, its lines covered
+  # and counted, the exit code, and the two figures as the stage prints them.
+  for row in 'changed 701 1000 0 70.1% 70.1%' 'changed 70099 100000 1 70.09% 70.1%' 'total 70099 100000 1 70.1% 70.09%'; do
+    set -- $row
+    covered 100 100
+    printf '{"total_num_lines": 1000, "total_num_violations": 299}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
+    cp "$FAKE_DIFF_COVER_DIR/changed.json" "$FAKE_DIFF_COVER_DIR/total.json"
+    printf '{"total_num_lines": %s, "total_num_violations": %s}\n' "$3" $(($3 - $2)) >|"$FAKE_DIFF_COVER_DIR/$1.json"
+    v2_gate cov --mode full
+    assert_code "$4" "$2 of $3 $1 lines at a limit of 70.1"
+    assert_contains "$STAGES_DIR/cov.out" "ci-cd: coverage: changed lines $5 (threshold 70.1%), total $6 (floor 70.1%)"
+  done
+  git -C "$STAGES_DIR/cov" checkout -q -- .ci-cd.json
+  printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/changed.json"
+  v2_gate cov --mode full
+  assert_code 0 "no changed line counted"
+  assert_json "$RESULT" "r.coverage.changed_lines === 100"
+  # With two reports, each one counts on its own too.
+  test "$(diff_cover_args 3)" = \
+    "$(dirname "$RESULT")/unit/coverage.lcov $cov_options --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total-unit.json" ||
+    fail "the unit report's own run: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  test "$(diff_cover_args 4 | cut -d' ' -f1)" = "$(dirname "$RESULT")/integration/coverage.lcov" ||
+    fail "the integration report's own run: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+
+  # coverage passes when diff-cover prints more than 1 MiB: Node's default
+  # output limit for a child process would kill it.
+  covered 100 100
+  head -c 2097152 /dev/zero | tr '\0' x >|"$FAKE_DIFF_COVER_DIR/stdout"
+  v2_gate cov --mode full
+  rm "$FAKE_DIFF_COVER_DIR/stdout"
+  assert_code 0 "a diff-cover that prints 2 MiB"
+  assert_json "$RESULT" "r.coverage.changed_lines === 100 && r.coverage.total === 100"
+
+  # Coverage fails when the total counts no line, whatever the floor, and when
+  # one stage's report counts no line while the other's does (E70 R8).
+  counts_no_line() {
+    covered 100 100
+    printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/$1.json"
+    v2_gate cov --mode full
+    assert_code 1 "$2"
+    assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:fail vulns:pass'
+    assert_json "$RESULT" "r.coverage === null"
+    assert_contains "$STAGES_DIR/cov.out" "$3"
+  }
+  counts_no_line total "a total that counts no line" 'ci-cd: coverage: the total counts no line: '
+  edit_config cov 'c.stages.coverage.floor = 0'
+  counts_no_line total "a total that counts no line, at floor 0" 'ci-cd: coverage: the total counts no line: '
+  git -C "$STAGES_DIR/cov" checkout -q -- .ci-cd.json
+  counts_no_line unit "a unit report that counts no line" \
+    "ci-cd: coverage: the unit stage's coverage report counts no line: "
+  counts_no_line integration "an integration report that counts no line" \
+    "ci-cd: coverage: the integration stage's coverage report counts no line: "
+
+  # A push compares the changed lines with the remote's old tip.
+  covered 100 100
+  (
+    export PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature PRE_COMMIT_TO_REF="$(git -C "$STAGES_DIR/cov" rev-parse HEAD)"
+    export PRE_COMMIT_FROM_REF="$PRE_COMMIT_TO_REF"
+    v2_gate cov --mode full
+    assert_code 0 "a pushed full gate"
+    assert_contains "$FAKE_DIFF_COVER_DIR/args" "--compare-branch=$PRE_COMMIT_FROM_REF "
+  ) || exit 1
+
+  # No collected coverage report fails the stage, and diff-cover never runs.
+  covered 100 100
+  edit_config cov 'c.stages.unit = { skip: "none" }; c.stages.integration = { skip: "none" }'
+  v2_gate cov --mode full
+  assert_code 1 "a coverage stage without a report"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:skip integration:skip e2e:skip coverage:fail vulns:pass'
+  assert_json "$RESULT" "r.coverage === null"
+  assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: no test stage collected a coverage report in this run'
+  test ! -s "$FAKE_DIFF_COVER_DIR/args" || fail "diff-cover must not run without a report"
+  git -C "$STAGES_DIR/cov" checkout -q -- .ci-cd.json
+
+  # A missing diff-cover is a hard error that names it.
+  (
+    PATH="$ROOT/tests/fixtures/osv-tools/bin:$(dirname "$(command -v node)"):/usr/bin:/bin"
+    v2_gate cov --mode full
+    assert_code 1 "a coverage stage without diff-cover"
+    assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:fail vulns:pass'
+    assert_contains "$STAGES_DIR/cov.out" 'ci-cd: coverage: diff-cover is not on PATH. Install it: uv tool install diff-cover.'
+  ) || exit 1
+
+  # ci check runs the full gate, also when a push started it.
+  v2_repo checked gate-v2-fast
+  set +e
+  env TMPDIR="$STAGES_DIR/tmp" PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature \
+    "$ROOT/bin/ci" check HEAD --working-directory "$STAGES_DIR/checked" >"$STAGES_DIR/checked.out" 2>&1
+  set -e
+  HEAD=$(git -C "$STAGES_DIR/checked" rev-parse HEAD)
+  assert_gate_schema "$STAGES_DIR/checked/.git/ci-cd/gate/$HEAD/gate.json"
+  assert_json "$STAGES_DIR/checked/.git/ci-cd/gate/$HEAD/gate.json" "r.mode === 'full' && r.stages.length === 8"
+  assert_json "$STAGES_DIR/checked/.git/ci-cd/checks/$HEAD.json" "r.by === 'check' && r.steps[0] === 'setup'"
+
+  # Two runs of one commit do not share reports: a gate that runs while a check
+  # waits in its integration stage leaves the check's unit report alone.
+  v2_repo shared gate-v2-full
+  SHARED_WAIT="$STAGES_DIR/shared-wait"
+  mkdir -p "$SHARED_WAIT"
+  WAIT_COMMAND='[ -z "${SHARED_WAIT:-}" ] || { : >"$SHARED_WAIT/waiting"; until [ -e "$SHARED_WAIT/go" ]; do sleep 0.1; done; }'
+  export WAIT_COMMAND
+  edit_config shared 'c.stages.lint.commands = ["true"]; c.stages.integration.commands.unshift(process.env.WAIT_COMMAND)'
+  git_commit "$STAGES_DIR/shared" wait
+  covered 100 100
+  cp -R "$FAKE_DIFF_COVER_DIR" "$STAGES_DIR/diff-cover-check"
+  env TMPDIR="$STAGES_DIR/tmp" SHARED_WAIT="$SHARED_WAIT" FAKE_DIFF_COVER_DIR="$STAGES_DIR/diff-cover-check" \
+    "$ROOT/bin/ci" check HEAD --working-directory "$STAGES_DIR/shared" >"$STAGES_DIR/shared-check.out" 2>&1 &
+  check_pid=$!
+  tries=0
+  until [ -e "$SHARED_WAIT/waiting" ]; do
+    tries=$((tries + 1))
+    test "$tries" -lt 100 || fail "the check did not reach its integration stage: $(cat "$STAGES_DIR/shared-check.out")"
+    sleep 0.1
+  done
+  v2_gate shared --mode full
+  assert_code 0 "a gate beside a running check"
+  : >"$SHARED_WAIT/go"
+  set +e
+  wait "$check_pid"
+  check_code=$?
+  set -e
+  test "$check_code" -eq 0 || fail "the check beside a gate must pass: $(cat "$STAGES_DIR/shared-check.out")"
+  shared_reports="$(dirname "$RESULT")/unit/coverage.lcov $(dirname "$RESULT")/integration/coverage.lcov"
+  test "$(diff_cover_args 1 "$STAGES_DIR/diff-cover-check" | cut -d' ' -f1-2)" = "$shared_reports" ||
+    fail "the check must pass diff-cover its own two reports: $(cat "$STAGES_DIR/diff-cover-check/args")"
+  assert_gate_schema "$RESULT"
+  ls "$STAGES_DIR/shared/.git/ci-cd/gate" >|"$STAGES_DIR/shared-gate.ls"
+  test "$(cat "$STAGES_DIR/shared-gate.ls")" = "$HEAD" ||
+    fail "the runs must leave only the reports directory: $(cat "$STAGES_DIR/shared-gate.ls")"
+
+  # Fast mode: lint, typecheck and unit; setup only when a lockfile changed since the base.
+  v2_repo fast gate-v2-fast
+  printf 'one\n' >"$STAGES_DIR/fast/notes.txt"
+  git_commit "$STAGES_DIR/fast" notes
+  v2_gate fast --mode fast
+  assert_code 0 "a fast check without a lockfile change"
+  assert_gate_schema "$RESULT"
+  assert_stages "$RESULT" 'setup:skip lint:pass typecheck:pass unit:pass'
+  base=$(git -C "$STAGES_DIR/fast" rev-parse origin/main)
+  assert_json "$RESULT" "r.mode === 'fast' && r.verdict === 'pass' && r.over_budget === false"
+  assert_json "$RESULT" "r.stages[0].reason === 'no lockfile changed since $(printf '%.12s' "$base")'"
+  assert_not_contains 'stage-ran-setup|stage-ran-integration|over the' "$STAGES_DIR/fast.out"
+  assert_file_exists "$(dirname "$RESULT")/unit/junit.xml"
+
+  printf 'version 2\n' >|"$STAGES_DIR/fast/deps.lock"
+  git_commit "$STAGES_DIR/fast" lockfile
+  lockfile_commit=$(git -C "$STAGES_DIR/fast" rev-parse HEAD)
+  v2_gate fast --mode fast
+  assert_code 0 "a fast check with a lockfile change"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:pass unit:pass'
+  assert_contains "$STAGES_DIR/fast.out" "stage-ran-setup"
+
+  # A push to a queue repo runs the fast check without --mode. Its base is
+  # PRE_COMMIT_FROM_REF when that names a commit, else the merge base.
+  printf 'two\n' >>"$STAGES_DIR/fast/notes.txt"
+  git_commit "$STAGES_DIR/fast" notes
+  pushed=$(git -C "$STAGES_DIR/fast" rev-parse HEAD)
+  (
+    export PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature PRE_COMMIT_TO_REF="$pushed" PRE_COMMIT_FROM_REF="$lockfile_commit"
+    v2_gate fast
+    assert_code 0 "a push to a queue repo"
+    assert_stages "$RESULT" 'setup:skip lint:pass typecheck:pass unit:pass'
+    assert_json "$RESULT" "r.mode === 'fast' && r.stages[0].reason.endsWith('$(printf '%.12s' "$lockfile_commit")')"
+    export PRE_COMMIT_FROM_REF=0000000000000000000000000000000000000000
+    v2_gate fast
+    assert_stages "$RESULT" 'setup:pass lint:pass typecheck:pass unit:pass'
+    # pre-push-gate: a push runs the full gate.
+    edit_config fast 'c.promotion = "pre-push-gate"'
+    v2_gate fast
+    assert_json "$RESULT" "r.mode === 'full' && r.stages.length === 8 && r.over_budget === null"
+    git -C "$STAGES_DIR/fast" checkout -q -- .ci-cd.json
+  ) || exit 1
+
+  # The fast check does not skip setup for an unknown lockfile: a typo, or a
+  # path taken from the stage's working directory, not from .ci-cd.json's.
+  mkdir -p "$STAGES_DIR/fast/app"
+  printf 'v1\n' >"$STAGES_DIR/fast/app/app.lock"
+  git_commit "$STAGES_DIR/fast" app-lock
+  for setup in 'c.stages.setup.lockfiles = ["nope.lock"]' \
+    'c.stages.setup.working_directory = "app"; c.stages.setup.lockfiles = ["app.lock"]'; do
+    edit_config fast "$setup"
+    v2_gate fast --mode fast
+    assert_code 0 "a fast check with an unknown lockfile ($setup)"
+    assert_stages "$RESULT" 'setup:pass lint:pass typecheck:pass unit:pass'
+    grep -qE '^ci-cd: stage setup runs: no file of [0-9a-f]{12} matches the lockfiles (nope|app)[.]lock$' "$STAGES_DIR/fast.out" ||
+      fail "the fast check must say why setup runs: $(cat "$STAGES_DIR/fast.out")"
+    git -C "$STAGES_DIR/fast" checkout -q -- .ci-cd.json
+  done
+
+  # Fast mode stops at the first failure.
+  : >"$STAGES_DIR/fast/typecheck-fails"
+  v2_gate fast --mode fast
+  assert_code 1 "a fast check with a failed typecheck"
+  assert_gate_schema "$RESULT"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:fail unit:not_run'
+  assert_json "$RESULT" "r.verdict === 'fail' && r.stages[3].seconds === null && r.stages[3].exit_code === null"
+  assert_contains "$STAGES_DIR/fast.out" "ci-cd: stage unit: not run (an earlier stage failed)"
+  assert_not_contains 'stage-ran-unit' "$STAGES_DIR/fast.out"
+  rm "$STAGES_DIR/fast/typecheck-fails"
+
+  # A fast check over its budget says so, and still passes.
+  (
+    export UNIT_SLEEP=1.5
+    v2_gate fast --mode fast --budget-seconds 1
+    assert_code 0 "a fast check over its budget"
+    assert_gate_schema "$RESULT"
+    assert_json "$RESULT" "r.over_budget === true && r.verdict === 'pass'"
+    grep -qE '^ci-cd: fast check took [0-9]+\.[0-9] s, over the 1 s budget \(D4\)$' "$STAGES_DIR/fast.out" ||
+      fail "the over-budget line is missing: $(cat "$STAGES_DIR/fast.out")"
+  ) || exit 1
+
+  # An interrupted v2 gate starts no further stage or command. $1 is the first
+  # command of lint: one whose background child keeps the pipes open, and one
+  # that traps the signal and exits 0. Its next command and the typecheck
+  # stage would leave a mark.
+  v2_repo stop gate-v2-fast
+  STOP_MARKS="$STAGES_DIR/stop-marks"
+  mkdir -p "$STOP_MARKS"
+  export STOP_MARKS
+  interrupted_gate() {
+    STOP_LINT=$1
+    export STOP_LINT
+    edit_config stop 'c.stages.lint.commands = [process.env.STOP_LINT, "touch \"$STOP_MARKS/next-command-ran\""];
+      c.stages.typecheck.commands = ["touch \"$STOP_MARKS/later-stage-ran\""]'
+    "$ROOT/bin/ci" gate --mode full --working-directory "$STAGES_DIR/stop" >|"$STAGES_DIR/stop.out" 2>&1 &
+    stop_pid=$!
+    tries=0
+    until grep -q '^step-started$' "$STAGES_DIR/stop.out"; do
+      tries=$((tries + 1))
+      test "$tries" -lt 100 || fail "the lint step did not start: $(cat "$STAGES_DIR/stop.out")"
+      sleep 0.1
+    done
+    kill -TERM "$stop_pid"
+    set +e
+    wait "$stop_pid"
+    stop_code=$?
+    set -e
+    test "$stop_code" -eq 143 || fail "an interrupted gate must exit 143, got $stop_code: $(cat "$STAGES_DIR/stop.out")"
+    sleep 1
+    test ! -e "$STOP_MARKS/next-command-ran" || fail "an interrupted gate ran the next command: $1"
+    test ! -e "$STOP_MARKS/later-stage-ran" || fail "an interrupted gate started a later stage: $1"
+  }
+  interrupted_gate "(trap '' TERM; printf 'step-%s\\n' started; sleep 2) & sleep 30"
+  interrupted_gate "trap 'exit 0' TERM; printf 'step-%s\\n' started; sleep 30 & wait"
+
+  # A signal during the coverage stage starts no further stage, no further
+  # diff-cover run, and writes no gate.json. diff-cover runs synchronously, so
+  # ci handles the signal only after it. The diff-cover on PATH signals ci and
+  # then $3: it finishes its run, or the signal ends it too (Ctrl-C).
+  v2_repo signal gate-v2-full
+  edit_config signal 'c.stages.lint.commands = ["true"]'
+  mkdir -p "$STAGES_DIR/signal-bin"
+  signal_during_coverage() {
+    printf '#!/bin/sh\necho run >>"%s"\nkill -%s "$PPID"\n%s\n' "$STAGES_DIR/signal-runs" "$1" "$3" \
+      >|"$STAGES_DIR/signal-bin/diff-cover"
+    chmod +x "$STAGES_DIR/signal-bin/diff-cover"
+    rm -f "$STAGES_DIR/signal-runs"
+    covered 100 100
+    (
+      PATH="$STAGES_DIR/signal-bin:$PATH"
+      v2_gate signal --mode full
+      assert_code "$2" "a gate signalled during the coverage stage ($1, then $3)"
+      test ! -e "$RESULT" || fail "a signalled gate must write no gate.json: $(cat "$STAGES_DIR/signal.out")"
+    ) || exit 1
+    test "$(wc -l <"$STAGES_DIR/signal-runs")" -eq 1 ||
+      fail "a signalled gate started another diff-cover run: $(cat "$STAGES_DIR/signal.out")"
+    assert_contains "$STAGES_DIR/signal.out" 'ci-cd: stage coverage'
+    assert_not_contains 'ci-cd: stage vulns|ci-cd: gate result' "$STAGES_DIR/signal.out"
+  }
+  signal_during_coverage TERM 143 "exec '$ROOT/tests/fixtures/coverage-tools/bin/diff-cover' \"\$@\""
+  signal_during_coverage INT 130 'kill -INT $$'
+
+  # Retry and quarantine. RETRY_CASE picks the unit stage's outcome; see
+  # tests/fixtures/gate-v2-retry/unit.sh. Each case starts without the marker
+  # file of the flaky test, so the flaky test fails on its first run.
+  v2_repo retry gate-v2-retry
+  RETRY_MARKER="$STAGES_DIR/retry-marker"
+  export RETRY_MARKER
+  retry_gate() {
+    RETRY_CASE=$1
+    export RETRY_CASE
+    shift
+    rm -f "$RETRY_MARKER"
+    v2_gate retry "$@"
+    RETRY_REPORTS=$(dirname "$RESULT")/unit
+  }
+  # A test that fails once and then passes: the stage passes on its rerun, and
+  # the test is a flake. The first run's report stays as junit.first.xml.
+  retry_gate flaky --mode full
+  assert_code 0 "a test that fails once and then passes"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.verdict === 'pass' && r.stages[3].status === 'pass' && r.stages[3].reran === true && r.stages[3].exit_code === 0"
+  assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }]) && r.quarantined.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed; running it once more'
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: flaky test, failed and then passed: test/math.test.js::adds'
+  grep -q 'name="adds".*<failure' "$RETRY_REPORTS/junit.first.xml" || fail "junit.first.xml must hold the failed adds"
+  assert_not_contains 'name="adds".*<failure' "$RETRY_REPORTS/junit.xml"
+
+  # A test that fails twice fails the stage; it is no flake.
+  retry_gate broken --mode full
+  assert_code 1 "a test that fails twice"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.verdict === 'fail' && r.stages[3].status === 'fail' && r.stages[3].reran === true && r.stages[3].exit_code === 1"
+  assert_json "$RESULT" "r.flakes.length === 0 && r.quarantined.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed tests: test/math.test.js::adds'
+  assert_file_exists "$RETRY_REPORTS/junit.first.xml"
+  # Two testcases share one ID; one passes, the other fails both runs. The ID is no flake.
+  retry_gate duplicate-id --mode full
+  assert_code 1 "a test ID with a testcase that fails twice"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.flakes.length === 0"
+  assert_not_contains 'flaky test' "$STAGES_DIR/retry.out"
+
+  # A failing quarantined test does not fail the stage, which does not rerun.
+  retry_gate quarantined --mode full
+  assert_code 0 "a failing quarantined test"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === false && r.stages[3].exit_code === 1"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }])"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: quarantined test failed, ignored: test/math.test.js::slow network (BUG-7)'
+  # The report's failing todo tests "someday" and "todo hook" (each skipped of
+  # type todo and failure) are no failure: node --test exits 0 for them.
+  assert_not_contains 'someday|todo hook' "$STAGES_DIR/retry.out"
+  # A testcase with a failure or an error child and a skipped child that is not
+  # of type todo counts as failed, so quarantine does not pass the stage. The
+  # pytest shapes and "skip then hook" make their runner exit 1; "skip then
+  # throw" and "skip then after" do not (node exits 0), and the gate fails them
+  # anyway.
+  for skipped in 'skipped-hook-failed test/math.test.js::skip then hook' \
+    'skipped-throw test/math.test.js::skip then throw' \
+    'skipped-after test/math.test.js::skip then after' \
+    'skipped-error tests.test_db::test_cleanup' \
+    'failure-skipped tests.test_db::test_rollback'; do
+    retry_gate "${skipped%% *}" --mode full
+    assert_code 1 "a skipped testcase that failed (${skipped%% *})"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.quarantined.length === 1"
+    grep -qFx "ci-cd: stage unit: failed tests: ${skipped#* }" "$STAGES_DIR/retry.out" ||
+      fail "a skipped testcase that failed must be the only failed test: $(cat "$STAGES_DIR/retry.out")"
+  done
+  # A pytest report: no file attribute, so the ID takes the classname.
+  retry_gate pytest --mode full
+  assert_code 0 "a failing quarantined test in a pytest report"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
+  # Numeric character references (&#34; &#39; &#x3E; &#10;) in the name,
+  # classname and file attributes are decoded, so the IDs match the list.
+  retry_gate entities --mode full
+  assert_code 0 "quarantined tests with character references in their attributes"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined.map((q) => q.bug)) === JSON.stringify(['BUG-9', 'BUG-10'])"
+  # A test ID's file part is relative to the repo root. In a stage below the
+  # root, an absolute and a relative file attribute (taken from the stage's
+  # working directory) give the same ID.
+  edit_config retry 'c.stages.unit.working_directory = "sub"; c.stages.unit.commands = ["sh ../unit.sh"]'
+  mkdir -p "$STAGES_DIR/retry/sub"
+  for file in '' test/math.test.js; do
+    RETRY_FILE=$file
+    export RETRY_FILE
+    retry_gate quarantined --mode full
+    assert_code 0 "a quarantined test in a stage below the root (file attribute '$file')"
+    assert_json "$RESULT" "r.quarantined.length === 1 && r.quarantined[0].id === 'sub/test/math.test.js::slow network'"
+  done
+  unset RETRY_FILE
+  git -C "$STAGES_DIR/retry" checkout -q -- .ci-cd.json
+  # A symlinked --working-directory gives no ../ ID: the runner writes the real path.
+  ln -s retry "$STAGES_DIR/retry-link"
+  RETRY_CASE=quarantined
+  v2_gate retry-link --mode full
+  assert_code 0 "a quarantined test through a symlinked --working-directory"
+  assert_json "$RESULT" "r.quarantined.length === 1 && r.quarantined[0].id === 'test/math.test.js::slow network'"
+  # A failing test that is not on the list still fails the stage. Every
+  # quarantined test that failed is listed, once, whatever the verdict.
+  slow_network="[{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }]"
+  retry_gate mixed --mode full
+  assert_code 1 "a failing test beside a quarantined one"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify($slow_network)"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed tests: test/math.test.js::adds'
+  assert_not_contains 'failed tests: .*slow network' "$STAGES_DIR/retry.out"
+  # A quarantined test that fails in the first run is listed when the rerun passes.
+  retry_gate quarantined-then-passes --mode full
+  assert_code 0 "a quarantined test and a flaky one that fail once"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === true"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify($slow_network)"
+  assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }])"
+
+  # A non-zero exit with no failed testcase in the report fails the stage.
+  retry_gate crash --mode full
+  assert_code 1 "a crash with no failed testcase"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.flakes.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: its commands failed, and its JUnit report names no failed test'
+  # A run killed while it wrote its report still gets its rerun, which decides.
+  retry_gate truncated --mode full
+  assert_code 0 "a cut-off report, then a passing rerun"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === true && r.flakes.length === 0"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed; running it once more'
+  assert_contains "$STAGES_DIR/retry.out" 'is not valid XML'
+  assert_contains "$RETRY_REPORTS/junit.first.xml" '<testcase name="adds"'
+
+  # The fast mode never reruns: the flaky test fails it. The quarantine rule holds.
+  retry_gate flaky --mode fast
+  assert_code 1 "a fast check with a flaky test"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.flakes.length === 0"
+  assert_not_contains 'running it once more' "$STAGES_DIR/retry.out"
+  test ! -e "$RETRY_REPORTS/junit.first.xml" || fail "the fast mode keeps no first report"
+  retry_gate quarantined --mode fast
+  assert_code 0 "a fast check with a failing quarantined test"
+  assert_json "$RESULT" "r.quarantined.length === 1"
+
+  # Quarantine does not pass a stage with unrun commands or a missing report:
+  # the rule needs a whole run, in both modes and on the rerun too.
+  quarantine_needs_whole_run() {
+    for mode in fast full; do
+      retry_gate "$1" --mode "$mode"
+      assert_code 1 "$2 ($mode)"
+      assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === ('$mode' === 'full')"
+      assert_contains "$STAGES_DIR/retry.out" \
+        'ci-cd: stage unit: a command did not run, or a report is missing: the quarantine rule does not apply'
+      assert_not_contains 'second-command-ran' "$STAGES_DIR/retry.out"
+    done
+  }
+  quarantine_needs_whole_run quarantined-no-coverage "a quarantined failure without a coverage report"
+  edit_config retry 'c.stages.unit.commands.push("echo second-command-ran")'
+  quarantine_needs_whole_run quarantined "a quarantined failure in a command before the last"
+  git -C "$STAGES_DIR/retry" checkout -q -- .ci-cd.json
+
+  # An invalid quarantine list fails the run with the schema's message, before any stage.
+  printf '{ "version": 1, "tests": [{ "id": "test/math.test.js::adds" }] }\n' >|"$STAGES_DIR/retry/ci/quarantine.json"
+  retry_gate quarantined --mode full
+  assert_code 1 "an invalid quarantine list"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: the quarantine list ci/quarantine.json is invalid:'
+  assert_contains "$STAGES_DIR/retry.out" '- tests[0].bug: is required'
+  assert_not_contains 'ci-cd: stage ' "$STAGES_DIR/retry.out"
+  rm "$STAGES_DIR/retry/ci/quarantine.json"
+  retry_gate quarantined --mode full
+  assert_code 1 "a missing quarantine list"
+  assert_contains "$STAGES_DIR/retry.out" 'ci-cd: cannot read the quarantine list ci/quarantine.json: '
+  git -C "$STAGES_DIR/retry" checkout -q -- ci/quarantine.json
+
+  # A failed run leaves no earlier gate result. Each case runs a passing gate in
+  # the repo stale, then the shell code $1, which breaks one thing, then
+  # `ci $2...`: that run fails, and no gate.json is left.
+  v2_repo stale gate-v2-retry
+  stale_case() {
+    git -C "$STAGES_DIR/stale" checkout -q -- .
+    RETRY_CASE=quarantined
+    v2_gate stale --mode full
+    assert_code 0 "the passing gate before '$1'"
+    assert_file_exists "$RESULT"
+    eval "$1"
+    shift
+    set +e
+    env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" "$@" --working-directory "$STAGES_DIR/stale" >|"$STAGES_DIR/stale.out" 2>&1
+    stale_code=$?
+    set -e
+    test "$stale_code" -ne 0 || fail "ci $* must fail: $(cat "$STAGES_DIR/stale.out")"
+    test ! -e "$RESULT" || fail "a failed ci $* must leave no earlier gate.json: $(cat "$STAGES_DIR/stale.out")"
+  }
+  stale_case 'printf "{ broken" >|"$STAGES_DIR/stale/ci/quarantine.json"' gate --mode full
+  stale_case 'rm "$STAGES_DIR/stale/ci/quarantine.json"' gate --mode full
+  stale_case 'printf "{ broken" >|"$STAGES_DIR/stale/.ci-cd.json"' gate --mode full
+  stale_case 'edit_config stale "delete c.promotion"' gate --mode full
+  stale_case ':' gate --mode full --target nowhere
+  stale_case ':' gate --mode full --platform nowhere
+  stale_case ':' check HEAD --target nowhere
+  git -C "$STAGES_DIR/stale" checkout -q -- .
+
+  # A push that runs no stage keeps the gate result of ci check: a promoting
+  # push, a refused one, and a push to another branch of a check-record repo.
+  v2_repo kept gate-v2-full
+  edit_config kept 'c.promotion = "check-record"; c.stages.lint.commands = ["true"]'
+  git_commit "$STAGES_DIR/kept" check-record
+  covered 100 100
+  env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" check HEAD --working-directory "$STAGES_DIR/kept" >|"$STAGES_DIR/kept-check.out" 2>&1 ||
+    fail "the check of the kept repo must pass: $(cat "$STAGES_DIR/kept-check.out")"
+  KEPT_HEAD=$(git -C "$STAGES_DIR/kept" rev-parse HEAD)
+  KEPT="$STAGES_DIR/kept/.git/ci-cd/gate/$KEPT_HEAD/gate.json"
+  cp "$KEPT" "$STAGES_DIR/kept-gate.json"
+  kept_push() {
+    (
+      export PRE_COMMIT_REMOTE_BRANCH=$1 PRE_COMMIT_TO_REF="$KEPT_HEAD"
+      v2_gate kept
+      assert_code "$2" "$3"
+    ) || exit 1
+    cmp -s "$KEPT" "$STAGES_DIR/kept-gate.json" || fail "$3 must keep the gate.json of ci check"
+  }
+  kept_push refs/heads/main 0 "a promoting push"
+  kept_push refs/heads/topic 0 "a push to another branch"
+  node -e '
+    const fs = require("node:fs");
+    const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    fs.writeFileSync(process.argv[1], JSON.stringify({ ...r, verdict: "fail" }));
+  ' "$STAGES_DIR/kept/.git/ci-cd/checks/$KEPT_HEAD.json"
+  kept_push refs/heads/main 1 "a refused push"
+  # A v1 gate or check removes nothing, pass or fail; nor does a check of a
+  # name that is no commit.
+  v2_repo kept-v1 gate-test-only
+  (
+    export CI_ARTIFACTS_DIR="$STAGES_DIR/kept-artifacts"
+    mkdir -p "$CI_ARTIFACTS_DIR/gate"
+    for command in gate 'gate --mode full' 'check HEAD' 'check no-such-commit'; do
+      printf '{ "earlier": true }\n' >|"$CI_ARTIFACTS_DIR/gate/gate.json"
+      env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" $command --working-directory "$STAGES_DIR/kept-v1" \
+        >|"$STAGES_DIR/kept-v1.out" 2>&1 || true
+      assert_contains "$CI_ARTIFACTS_DIR/gate/gate.json" '"earlier": true'
+    done
+  ) || exit 1
+
+  # The options.
+  "$ROOT/bin/ci" help >"$STAGES_DIR/help.out"
+  assert_contains "$STAGES_DIR/help.out" "bin/ci gate [--mode full|fast] [--budget-seconds <n>]"
+  refused() {
+    if "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/$1" $2 >|"$STAGES_DIR/refused.out" 2>&1; then
+      fail "ci gate $2 must be refused"
+    fi
+    assert_contains "$STAGES_DIR/refused.out" "$3"
+  }
+  refused fast '--budget-seconds 1' '--budget-seconds needs --mode fast.'
+  refused fast '--mode full --budget-seconds 1' '--budget-seconds needs --mode fast.'
+  refused fast '--mode fast --budget-seconds 0' "--budget-seconds must be a number of seconds above 0; got '0'."
+  refused fast '--mode slow' "--mode must be one of full, fast; got 'slow'."
+  cp -R "$ROOT/tests/fixtures/gate-test-only" "$STAGES_DIR/v1"
+  refused v1 '--mode full' '--mode needs a version 2 .ci-cd.json.'
+
+  # ci vulns reads a version 2 file's stages.vulns; a skipped stage keeps the default.
+  mkdir "$STAGES_DIR/vulns"
+  cp "$ROOT/tests/fixtures/vulns-medium/osv-output.json" "$STAGES_DIR/vulns/"
+  cp "$ROOT/tests/fixtures/gate-v2-fast/.ci-cd.json" "$STAGES_DIR/vulns/"
+  edit_config vulns 'c.stages.vulns.fail_on = "medium"'
+  if "$ROOT/bin/ci" vulns --working-directory "$STAGES_DIR/vulns" >"$STAGES_DIR/vulns.out" 2>&1; then
+    fail "vulns must take stages.vulns.fail_on from a version 2 file"
+  fi
+  assert_contains "$STAGES_DIR/vulns.out" "1 new finding(s) at or above medium"
+  edit_config vulns 'c.stages.vulns = { skip: "no lockfiles" }'
+  "$ROOT/bin/ci" vulns --working-directory "$STAGES_DIR/vulns" >"$STAGES_DIR/vulns-skip.out" 2>&1 ||
+    fail "a skipped vulns stage leaves the default threshold: $(cat "$STAGES_DIR/vulns-skip.out")"
+  assert_contains "$STAGES_DIR/vulns-skip.out" "no new findings at or above high"
+) || exit 1
 
 printf 'test: provider-agnostic guards\n'
 assert_not_contains 'GITHUB_' "$ROOT/bin" "$ROOT/lib" "$ROOT/schema" "$ROOT/ci.mk"

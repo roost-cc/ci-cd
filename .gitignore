@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 coverage/
+node_modules/
 .artifacts/
 tests/fixtures/*/dist/
 

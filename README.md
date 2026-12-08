@@ -94,9 +94,10 @@ profile; it must not silently decide how an application deploys — no built-in
 profile contributes a `deploy`, `stack`, or `release` action, so those remain
 explicit-config-only.
 
-The v1 schema lives at `schema/ci-cd.schema.json`. It supports:
+The schema of both versions lives at `schema/ci-cd.schema.json`. Version 1
+supports:
 
-- `version`: currently `1`.
+- `version`: `1`. For `2`, see [Contract v2](#contract-v2).
 - `project.name`: human-readable project name for logs.
 - `languages[]`: optional declared helper languages: `node`, `typescript`,
   `python`, and `go`.
@@ -122,7 +123,7 @@ The v1 schema lives at `schema/ci-cd.schema.json`. It supports:
 - `vulns`: optional; opts `bin/ci gate` into the lockfile vulnerability scan.
   `vulns.fail_on` (`critical`, `high`, `medium` or `low`; default `high`)
   sets the threshold. See [Vulnerability Scan](#vulnerability-scan).
-- `promotion`: optional; `pre-push-gate` or `check-record`. See
+- `promotion`: optional; `pre-push-gate`, `check-record` or `queue`. See
   [Promotion](#promotion-the-gate-or-the-check-record).
 
 Action precedence is:
@@ -151,6 +152,306 @@ code yet and start running for real the moment a marker file like
 `package.json`, `pyproject.toml`, or `go.mod` appears. Explicit-configuration
 failures stay hard errors: a typo'd `use_toolchains` name or a resolved action
 with missing tools never silently passes a gate.
+
+## Contract v2
+
+A `.ci-cd.json` with `"version": 2` declares the gate contract: the eight
+stages of the gate, in the order they run. `bin/ci` checks the file against
+`$defs/config-v2` of [`schema/ci-cd.schema.json`](schema/ci-cd.schema.json)
+with ajv, and prints each error with the path at fault. The schema is the one
+statement of the v2 rules. A version 1 file keeps its own checks.
+
+Every v1 key keeps its meaning, with these changes:
+
+- `stages` declares the eight stages `setup`, `lint`, `typecheck`, `unit`,
+  `integration`, `e2e`, `coverage` and `vulns`. Each one is
+  `{ "skip": "<reason>" }` and nothing else, or its settings.
+- `setup`, `lint`, `typecheck`, `unit`, `integration` and `e2e` run commands:
+  they take these fields of an action and no other: `commands`, `helpers`,
+  `env`, `working_directory`, `required_tools`, `required_env`. Each runs at
+  least one command or helper: an empty `commands` or `helpers` list is an
+  error, and so is `skip_if_missing`. `setup` also names
+  its `lockfiles`, the files whose change makes the fast check run it. The test
+  stages `unit`, `integration` and `e2e` also name their `reports`: `junit`
+  and `coverage`, paths relative to the stage's working directory. All test
+  stages write one coverage format, LCOV (`.lcov`, `.info`) or Cobertura
+  (`.xml`).
+- `coverage` and `vulns` are built in: they take settings, not commands.
+  `coverage` sets `changed_lines` and `floor` (percentages, 0 to 100) and
+  `exclude` (globs, may be empty). The `exclude` globs match a file's path
+  relative to the root of the git checkout, not to the directory of
+  `.ci-cd.json`: with `.ci-cd.json` in `sub/`, `sub/vendor/**` excludes
+  `sub/vendor/`, and `vendor/**` excludes nothing. A glob also matches a
+  file's name, so `*.min.js` excludes such a file in any directory.
+  `vulns` sets `fail_on`.
+- `actions` may not hold `lint`, `typecheck` or `test`, and the top-level
+  `vulns` block moves to `stages.vulns`.
+- `promotion` and `quarantine` are required. `quarantine` is the path of the
+  repo's quarantine list, relative to the directory of `.ci-cd.json` (the repo
+  root, when `.ci-cd.json` is there). The list has its own
+  schema,
+  [`schema/ci-cd-quarantine.schema.json`](schema/ci-cd-quarantine.schema.json):
+  each quarantined test names its `id` and its `bug`.
+
+```json
+{
+  "version": 2,
+  "project": { "name": "example" },
+  "targets": { "local": {} },
+  "platforms": ["linux/amd64"],
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "commands": ["pnpm install --frozen-lockfile"],
+      "lockfiles": ["pnpm-lock.yaml"]
+    },
+    "lint": { "commands": ["pnpm lint"] },
+    "typecheck": { "commands": ["pnpm typecheck"] },
+    "unit": {
+      "commands": ["pnpm test:unit"],
+      "reports": { "junit": "reports/unit.xml", "coverage": "reports/unit.lcov" }
+    },
+    "integration": { "skip": "no services: the repo has no integration tier" },
+    "e2e": { "skip": "no browser or CLI flow to drive" },
+    "coverage": { "changed_lines": 70, "floor": 62, "exclude": ["app/vendor/**"] },
+    "vulns": { "fail_on": "high" }
+  }
+}
+```
+
+The v2 code paths need ci-cd's npm dependencies (`package.json`). Install them
+once in the ci-cd checkout:
+
+```sh
+npm ci --prefix <ci-cd checkout>
+```
+
+Without them, a command on a version 2 file fails with one line that names
+that command. A version 1 file needs no `node_modules`.
+
+### The gate's two modes
+
+```sh
+bin/ci gate [--mode full|fast] [--budget-seconds <n>]
+```
+
+On a version 2 file, `gate` runs the stages in one of two modes. Both run in
+the checkout they start in.
+
+- **full** runs the eight stages in order. Every stage runs, also after one
+  fails, and `gate` exits 1 when any stage failed. A skipped stage prints its
+  reason: `ci-cd: stage <name>: skip: <reason>`. This is the mode the queue
+  runs, and the hook of a repo that the queue does not land yet.
+- **fast** is the fast push check. It runs `setup`, `lint`, `typecheck` and
+  `unit`, and stops at the first failure: the stages after it are `not_run`.
+  It runs `setup` only when a file of `stages.setup.lockfiles` changed between
+  the base and the commit. The paths of `lockfiles` are relative to the
+  directory of `.ci-cd.json`, not to the stage's working directory. They are
+  not globs: `pkgs/*/a.lock` names no file. When one
+  names no file of the commit, the fast check runs `setup` and says why. It
+  never reruns a stage. When it takes longer than
+  its budget, it prints
+  `ci-cd: fast check took <n> s, over the 60 s budget (D4)` and still passes.
+  The budget is 60 s; `--budget-seconds <n>`, valid only with `--mode fast`,
+  changes it.
+
+Without `--mode`, a `gate` that a push started (`PRE_COMMIT_REMOTE_BRANCH` is
+set) runs `fast` when `promotion` is `queue`, and `full` for any other
+`promotion`. Without a push, it runs `full`. So the hook entry is the same in
+every repo. `check` always runs `full`. `--mode` on a version 1 file is an
+error, except in a push to a `check-record` repo: that push runs no stage, so
+it ignores `--mode`.
+
+The base of a push is `PRE_COMMIT_FROM_REF` when it names a commit. Otherwise
+(a new branch, or no push) it is the merge base of the commit and the first of
+`origin/HEAD`, `origin/main` that exists, as for `vulns`. When there is no
+base, the fast check runs `setup`.
+
+### The coverage stage
+
+The `coverage` stage runs in full mode only. It needs
+[`diff-cover`](https://github.com/Bachmann1234/diff_cover) on `PATH`:
+
+```sh
+uv tool install diff-cover
+```
+
+A missing `diff-cover` fails the stage with a line that names it. The stage
+passes `diff-cover` every coverage report that the test stages collected in
+this run, and fails when there is none. It runs `diff-cover` each time with
+`--exclude` and the globs of `stages.coverage.exclude`, and with
+`--ignore-staged --ignore-unstaged`:
+
+1. The changed lines: `--compare-branch=<base>`, the base of the change as for
+   the fast check.
+2. The total: `--compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904`
+   (git's empty tree) and `--diff-range-notation=..`.
+3. With more than one report, the total again for each report on its own.
+
+Each figure is lines covered over lines counted, times 100, from
+`total_num_lines` and `total_num_violations` of the JSON report. The
+changed-line figure is 100 when no changed line counts. A check that measured
+nothing fails: the stage fails when the total counts no line, whatever the
+floor, and when one report on its own counts no line. Both happen when a
+report's paths name no file of the repo: `diff-cover` reads them from the
+directory of `.ci-cd.json`, where it runs, not from the stage's working
+directory. The stage fails when the changed-line figure is under
+`changed_lines` or the total is under `floor`, and prints both:
+
+```text
+ci-cd: coverage: changed lines 69% (threshold 70%), total 80% (floor 62%)
+```
+
+The JSON reports stay in the reports directory as `coverage/changed.json`,
+`coverage/total.json` and `coverage/total-<stage>.json`. A quarantined test's
+coverage counts.
+
+### Reports and the gate result
+
+After a test stage (`unit`, `integration`, `e2e`), `gate` copies its reports
+into the reports directory: `<stage>/junit.xml`, and `<stage>/coverage.lcov`
+(LCOV) or `<stage>/coverage.xml` (Cobertura). Before the stage runs, `gate`
+deletes the report files the stage declares, so a report from an earlier run
+never counts. A test stage whose commands pass but whose report is missing
+fails. A failed test stage keeps the reports it wrote.
+
+The reports directory is `$CI_ARTIFACTS_DIR/gate` when `CI_ARTIFACTS_DIR` is
+set, else `<git-common-dir>/ci-cd/gate/<commit>/`, beside the check records.
+Each run collects its reports in a directory of its own beside it
+(`<reports directory>.run-XXXXXX`), and at the end moves that directory into
+place, over the directory of an earlier run. So the reports directory holds
+the reports of one whole run, never a mix of two runs. While a run moves its
+directory into place, the reports directory is absent for a moment. Two runs
+of the same commit in separate checkouts collect only their own reports, as
+two `check` runs do: each has a worktree of its own. Two `gate` runs in one
+checkout at the same time share the report paths that the stage commands
+write, so one run can collect a report of the other.
+Without either (not a git checkout and no `CI_ARTIFACTS_DIR`), a version 2
+`gate` fails before it runs a stage.
+
+Every version 2 run that starts its stages, pass or fail, writes the gate
+result `gate.json` there. A run removes the `gate.json` of an earlier run
+when it starts its stages, and when it fails before it knows that it runs no
+stage (an invalid `.ci-cd.json` or quarantine list, an unknown `--target`,
+missing npm dependencies). So such a run leaves no `gate.json` to be read as
+its own. A run that runs no stage leaves an earlier `gate.json` as it is: a
+`gate` or `check` on a version 1 file, and a `gate` that a push to a
+`check-record` repo starts, also when it refuses the push. So the push keeps
+the `gate.json` that `check` wrote. A command that cannot start a run (an
+option it does not know, `check` of a name that is no commit) leaves it too.
+Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
+
+```json
+{
+  "schema": "ci-cd-gate/v1",
+  "mode": "full",
+  "commit": "<40 hex>",
+  "started": "2026-12-08T09:00:00.000Z",
+  "finished": "2026-12-08T09:04:10.000Z",
+  "verdict": "fail",
+  "over_budget": null,
+  "stages": [
+    {
+      "name": "unit",
+      "status": "fail",
+      "reason": null,
+      "seconds": 41.2,
+      "exit_code": 1,
+      "reran": false
+    }
+  ],
+  "flakes": [],
+  "quarantined": [],
+  "coverage": null,
+  "vulns": null
+}
+```
+
+- `stages` lists the stages of the mode, in order. `status` is `pass`,
+  `fail`, `skip` or `not_run`; `reason` is the reason of a skip. `seconds` and
+  `exit_code` are `null` for a stage that did not run. `exit_code` is the code
+  that the stage's commands, or its built-in check, ended with: a stage that
+  fails for a missing report has `exit_code` 0. The `coverage` stage has no
+  exit code: its `exit_code` is always `null`, also when it ran.
+- `over_budget` is a boolean in fast mode and `null` in full mode.
+- `reran` says whether a failed test stage ran a second time; `flakes` and
+  `quarantined` list tests by stage and test ID. See
+  [Retry and quarantine](#retry-and-quarantine).
+- `coverage` is `{ "changed_lines", "threshold", "total", "floor" }`: the two
+  figures of the `coverage` stage and their limits, when it got them.
+- `vulns` is the `ci-cd-vulns/v1` report of the `vulns` stage when it ran.
+- Every property is always present, `null` when it does not apply.
+
+The check record keeps its shape (see [Checking One Commit](#checking-one-commit)):
+`steps` names the stages that started.
+
+### Retry and quarantine
+
+`gate` reads the JUnit report of a test stage that failed, to tell a flaky or
+a quarantined test from a real failure. `ci-cd` only reports the tests; it
+opens no bug.
+
+- **Test ID.** Each JUnit `testcase` has the ID `<where>::<name>`. `<where>`
+  is the testcase's `file` attribute, made relative to the directory of
+  `.ci-cd.json` (the repo root, when `.ci-cd.json` is there), when it
+  has one (`node --test` writes an absolute path; a relative one is taken from
+  the stage's working directory, and symlinks are resolved first). Else it is the `classname`
+  attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`
+  or `tests.test_net::test_timeout`. Character references in the attributes,
+  such as `&#39;` or `&#10;`, are decoded first. A testcase failed when it
+  has a `failure` or an `error` child, unless it also has a `skipped` child of
+  type `todo` (`node --test` does not fail on a failing `todo` test). One rule
+  covers every runner, and the gate fails when in doubt. So a skipped pytest
+  test whose fixture teardown raises failed, and so did a pytest test that
+  failed and whose teardown then skips. A `node --test` test that calls
+  `t.skip()` and then throws, in its body or in a hook, failed too, although
+  `node --test` exits 0 when the body throws. This matters only when the
+  stage's commands already failed.
+- **Quarantine.** A test stage passes when its commands exit 0. When they exit
+  non-zero, the stage still passes if the last command was the one that failed
+  (so every command ran), both reports were collected, at least one testcase
+  failed, and every failed testcase is on the quarantine list. Each
+  quarantined test that failed, in the first run or the rerun, goes in
+  `gate.json` `quarantined` with its `bug`, once, also when the stage fails on
+  another test. A non-zero exit with no failed testcase (a
+  crash, a timeout, no report or one that is not valid XML) is a failure. A quarantined test runs, and its
+  coverage counts. So a step that converts a report, such as Go's coverage
+  profile to Cobertura, must run in the command that runs the tests, also when
+  the tests fail, and that command must exit with the tests' exit code.
+  Otherwise the quarantine rule never applies to that stage.
+- **Retry, full mode only.** In the full mode, a test stage whose commands
+  exited non-zero, and that the quarantine rule does not pass, runs once more.
+  The rerun decides the stage, again with the quarantine rule. A stage that
+  fails in another way gets no rerun: for example, its commands pass but a
+  report is missing, or a required tool or environment variable is missing.
+  The first run's report stays as `<stage>/junit.first.xml`. Each test that
+  failed in the first run and passed in the rerun is a flake: it goes in
+  `gate.json` `flakes` with its stage. When two testcases share one test ID,
+  the ID is no flake while one of them still fails in the rerun. A quarantined test is never a flake,
+  because its bug is already on the list. The fast mode never reruns a stage.
+- **What quarantine cannot see.** The quarantine rule trusts the JUnit report
+  to name every failure. Some failures name no failed testcase: with
+  `node --test`, a suite `after` hook that fails, or a parent test that fails
+  after its subtests pass. A suite-level `error` element, which `gate` does not
+  read, and a check that is not a test in the same command as the tests are
+  the same. When such a failure comes with a failing quarantined test, the
+  stage passes. Run other checks in a command of their own, and keep the
+  quarantine list short.
+
+`gate` reads the quarantine list (`.ci-cd.json` `quarantine`) once per run and
+checks it against
+[`schema/ci-cd-quarantine.schema.json`](schema/ci-cd-quarantine.schema.json):
+
+```json
+{
+  "version": 1,
+  "tests": [{ "id": "test/math.test.js::slow network", "bug": "BUG-7" }]
+}
+```
+
+A missing or invalid list fails the run before any stage starts, with the
+schema's message, and the run writes no `gate.json`.
 
 ## Commands
 
@@ -233,8 +534,10 @@ bin/ci check <commit> [--target <name>] [--platform <name>] [--working-directory
    same name as the clone's directory.
 3. It runs the steps of `gate` there: the `lint`, `typecheck` and `test`
    actions that the commit's own `.ci-cd.json` declares, then `vulns` if the
-   commit declares a `vulns` block. Uncommitted and untracked files of the
-   clone are not in the worktree, so they never change the result.
+   commit declares a `vulns` block. On a version 2 file it runs the stages in
+   the full mode (see [The gate's two modes](#the-gates-two-modes)). Uncommitted and
+   untracked files of the clone are not in the worktree, so they never change
+   the result.
 4. It writes the check record and the log, then removes the worktree,
    whatever happened. It exits 0 only when every step passed.
 
@@ -280,7 +583,10 @@ example `.git/ci-cd/checks/<commit>.json` in an ordinary clone:
   and write a `fail` record. An unknown commit exits non-zero and writes no
   record.
 - An interrupted check (`SIGINT`, `SIGTERM` or `SIGHUP`) removes its worktree
-  and writes no record. An older record of the same commit stays.
+  and writes no record. An older record of the same commit stays. After the
+  signal, no further command, stage or rerun starts, also when the stopped
+  step exits 0 or leaves a process in the background. An interrupted `gate`
+  does the same.
 
 Linked worktrees of a clone share its git common directory, so a check run
 from one worktree is found from every other. A check can take minutes: start
@@ -307,6 +613,9 @@ repo.
   check. Without `PRE_COMMIT_REMOTE_BRANCH`, `gate` was not started by a push
   (a person, or `pre-commit run --hook-stage pre-push --all-files`), so it
   runs the full gate.
+- `"queue"`: the queue lands the repo's changes. In a version 1 file, `gate`
+  runs the full gate. In a version 2 file, a push runs the fast check (see
+  [The gate's two modes](#the-gates-two-modes)).
 - No key: the full gate runs, and `gate` prints the warning
   `ci-cd: .ci-cd.json sets no "promotion"; the full gate runs in the hook (E70 R11)`.
 
@@ -970,3 +1279,21 @@ Release discipline:
 Breaking runner-contract changes require a new major tag such as `v2`. This
 includes incompatible changes to CLI flags, config schema semantics, generic
 environment variables, action names, artifact behavior, or exit-code behavior.
+
+## Running The Tests
+
+`sh tests/run.sh` runs the suite in a clone of this repo. It uses the repo's own
+files and fakes, and these public tools on `PATH`:
+
+- `node` and `npm`, with access to the npm registry: the suite runs `npm ci` first.
+- `git`.
+- A POSIX `sh` and the POSIX utilities, such as `grep`, `sed`, `awk` and `find`.
+- `python3` and `go`, for the Python and Go fixtures. `ci vulns --ages` also
+  reads TOML files with `python3`.
+- `pnpm`, for the fixture that reads `pnpm config get ci`.
+- `pgrep` and `pkill`, for the cases that stop a gate or a check.
+- `yes`, for the case that writes a log of several MB.
+- `mktemp`, `tar` and GNU `stat` (the suite calls `stat -c`).
+
+The suite fakes every other tool that it calls, such as `osv-scanner`,
+`diff-cover`, `uv`, `gh`, `cosign` and `syft`.

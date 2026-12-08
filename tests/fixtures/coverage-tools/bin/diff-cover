@@ -1,0 +1,49 @@
+#!/usr/bin/env sh
+# Fake diff-cover for tests/run.sh: canned JSON, no coverage parsing.
+#
+# It writes the file that `--format json:<file>` names, copied from
+# $FAKE_DIFF_COVER_DIR/total.json when git's empty tree is the compare branch
+# (the total), else from $FAKE_DIFF_COVER_DIR/changed.json (the changed lines).
+# A total of one report takes $FAKE_DIFF_COVER_DIR/<stage>.json instead when it
+# exists; <stage> is the name of the report's directory.
+# It appends its arguments, one run per line, to $FAKE_DIFF_COVER_DIR/args, and
+# fails when a report (an argument before the first option) does not exist.
+# It prints $FAKE_DIFF_COVER_DIR/stdout when that file exists.
+set -eu
+
+printf '%s\n' "$*" >>"$FAKE_DIFF_COVER_DIR/args"
+if [ -e "$FAKE_DIFF_COVER_DIR/stdout" ]; then cat "$FAKE_DIFF_COVER_DIR/stdout"; fi
+
+reports=0
+for arg in "$@"; do
+  case $arg in --*) break ;; esac
+  if [ ! -e "$arg" ]; then
+    echo "fake diff-cover: no report $arg" >&2
+    exit 2
+  fi
+  reports=$((reports + 1))
+done
+
+source=$FAKE_DIFF_COVER_DIR/changed.json
+json=
+next_is_format=0
+for arg in "$@"; do
+  if [ "$next_is_format" = 1 ]; then
+    json=${arg#json:}
+    next_is_format=0
+  fi
+  case $arg in
+  --format) next_is_format=1 ;;
+  --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904) source=$FAKE_DIFF_COVER_DIR/total.json ;;
+  esac
+done
+stage_json=$FAKE_DIFF_COVER_DIR/$(basename "$(dirname "$1")").json
+if [ "$source" = "$FAKE_DIFF_COVER_DIR/total.json" ] && [ "$reports" = 1 ] && [ -e "$stage_json" ]; then
+  source=$stage_json
+fi
+
+if [ -z "$json" ]; then
+  echo 'fake diff-cover: no --format json:<file>' >&2
+  exit 2
+fi
+cp "$source" "$json"

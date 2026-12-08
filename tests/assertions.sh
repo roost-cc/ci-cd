@@ -13,7 +13,7 @@ assert_file_exists() {
 assert_contains() {
   file=$1
   needle=$2
-  rg --fixed-strings -- "$needle" "$file" >/dev/null || fail "expected $file to contain: $needle"
+  grep -F -- "$needle" "$file" >/dev/null || fail "expected $file to contain: $needle"
 }
 
 # Passes when the JS expression holds for the parsed JSON file `r`.
@@ -27,7 +27,7 @@ assert_json() {
 assert_not_contains() {
   pattern=$1
   shift
-  if rg "$pattern" "$@" >/dev/null; then
+  if grep -rE -- "$pattern" "$@" >/dev/null; then
     fail "unexpected pattern '$pattern' found in $*"
   fi
 }

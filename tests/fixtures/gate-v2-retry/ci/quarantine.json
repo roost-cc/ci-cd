@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "tests": [
+    { "id": "test/math.test.js::slow network", "bug": "BUG-7" },
+    { "id": "tests.test_net::test_timeout", "bug": "BUG-8" },
+    { "id": "tests.it's::says \"hi\" > 1\ntwice", "bug": "BUG-9" },
+    { "id": "test/it's.test.js::file 'attr'", "bug": "BUG-10" },
+    { "id": "sub/test/math.test.js::slow network", "bug": "BUG-11" }
+  ]
+}
