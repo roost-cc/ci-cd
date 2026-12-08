@@ -242,7 +242,8 @@ the checkout they start in.
   `unit`, and stops at the first failure: the stages after it are `not_run`.
   It runs `setup` only when a file of `stages.setup.lockfiles` changed between
   the base and the commit. The paths of `lockfiles` are relative to the
-  directory of `.ci-cd.json`, not to the stage's working directory. When one
+  directory of `.ci-cd.json`, not to the stage's working directory. They are
+  not globs: `pkgs/*/a.lock` names no file. When one
   names no file of the commit, the fast check runs `setup` and says why. It
   never reruns a stage. When it takes longer than
   its budget, it prints
