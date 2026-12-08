@@ -2383,6 +2383,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "r.flakes.length === 0 && r.quarantined.length === 0"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed tests: test/math.test.js::adds'
   assert_file_exists "$RETRY_REPORTS/junit.first.xml"
+  # Two testcases share one ID; one passes, the other fails both runs. The ID is no flake.
+  retry_gate duplicate-id --mode full
+  assert_code 1 "a test ID with a testcase that fails twice"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.flakes.length === 0"
+  assert_not_contains 'flaky test' "$STAGES_DIR/retry.out"
 
   # A failing quarantined test does not fail the stage, which does not rerun.
   retry_gate quarantined --mode full

@@ -9,6 +9,7 @@
 #   mixed        "slow network" and "adds" fail
 #   pytest       only the quarantined tests.test_net::test_timeout fails, in
 #                pytest's shape (no file attribute, a lone testsuite root)
+#   duplicate-id two testcases share the ID of "adds": one passes, one fails
 #   crash        exits 1 with a report that has no testcase
 #   truncated    exits 1 with a cut-off report while $RETRY_MARKER is missing,
 #                and makes it; then passes
@@ -65,6 +66,15 @@ case "${RETRY_CASE:?}" in
 <testcase classname="tests.test_net" name="test_timeout" time="0.02"><failure message="timed out">TimeoutError</failure></testcase>
 </testsuite>
 EOF
+    exit 1
+    ;;
+  duplicate-id)
+    {
+      printf '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n<testsuite name="math">\n'
+      testcase adds pass
+      testcase adds fail
+      printf '</testsuite>\n</testsuites>\n'
+    } >reports/unit.xml
     exit 1
     ;;
   crash)
