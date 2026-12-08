@@ -59,7 +59,7 @@ run_ci toolchain-selected run format --target ci >/tmp/ci-cd-toolchain-format.ou
 assert_contains /tmp/ci-cd-toolchain-format.out "profile-format"
 run_ci toolchain-selected run lint --target ci >/tmp/ci-cd-toolchain-lint.out
 assert_contains /tmp/ci-cd-toolchain-lint.out "explicit-lint"
-if rg --fixed-strings "profile-lint" /tmp/ci-cd-toolchain-lint.out >/dev/null; then
+if grep -F "profile-lint" /tmp/ci-cd-toolchain-lint.out >/dev/null; then
   fail "explicit action should override selected toolchain action"
 fi
 run_ci auto-node validate --target ci
@@ -70,7 +70,7 @@ printf 'test: detection by default and no-target warnings\n'
 run_ci empty-repo-minimal validate
 run_ci empty-repo-minimal run lint >/tmp/ci-cd-no-targets.out 2>/tmp/ci-cd-no-targets.err
 assert_contains /tmp/ci-cd-no-targets.err "no lint targets found"
-if rg --fixed-strings "action=lint" /tmp/ci-cd-no-targets.out >/dev/null; then
+if grep -F "action=lint" /tmp/ci-cd-no-targets.out >/dev/null; then
   fail "no-target run should not print the action banner"
 fi
 run_ci empty-repo-minimal explain lint >/tmp/ci-cd-no-targets-explain.out 2>&1
@@ -90,7 +90,7 @@ assert_contains /tmp/ci-cd-detected-python-list.out "lint"
 
 run_ci detection-disabled run lint >/tmp/ci-cd-detection-disabled.out 2>/tmp/ci-cd-detection-disabled.err
 assert_contains /tmp/ci-cd-detection-disabled.err "no lint targets found"
-if rg --fixed-strings "npm" /tmp/ci-cd-detection-disabled.out /tmp/ci-cd-detection-disabled.err >/dev/null; then
+if grep -F "npm" /tmp/ci-cd-detection-disabled.out /tmp/ci-cd-detection-disabled.err >/dev/null; then
   fail "disabled detection should not resolve the node toolchain"
 fi
 run_ci detection-disabled run test >/tmp/ci-cd-detection-disabled-test.out
@@ -219,7 +219,7 @@ printf 'test: validate checks a version 2 file against its schema\n'
       fail "validate must refuse gate-v2-invalid/$1.json"
     fi
     assert_contains "$V2_DIR/$1.out" "- $2"
-    test "$(rg --count '^- ' "$V2_DIR/$1.out")" = 1 || fail "expected one error for $1.json: $(cat "$V2_DIR/$1.out")"
+    test "$(grep -c '^- ' "$V2_DIR/$1.out")" = 1 || fail "expected one error for $1.json: $(cat "$V2_DIR/$1.out")"
   }
   refuses stage-neither-commands-nor-skip 'stages.lint.commands: is required'
   refuses stage-skip-and-commands 'stages.typecheck.commands: is not allowed here'
@@ -313,7 +313,7 @@ printf 'test: without node_modules, version 1 runs and version 2 names npm ci\n'
   test "$v2_validate" -eq 1 || fail "v2 validate without node_modules must exit 1, got $v2_validate"
   test "$(cat "$NM_DIR/v2-validate.out")" = "$hint" || fail "expected only '$hint', got: $(cat "$NM_DIR/v2-validate.out")"
   test "$v2_gate" -eq 1 || fail "v2 gate without node_modules must exit 1, got $v2_gate"
-  test "$(rg --count --fixed-strings 'npm ci --prefix' "$NM_DIR/v2-gate.out")" = 1 || fail "expected one npm ci line"
+  test "$(grep -cF 'npm ci --prefix' "$NM_DIR/v2-gate.out")" = 1 || fail "expected one npm ci line"
   assert_contains "$NM_DIR/v2-gate.out" "$hint"
 ) || exit 1
 
@@ -327,10 +327,10 @@ run_ci gate-lint-and-test gate --target local --platform linux/amd64 >/tmp/ci-cd
 assert_contains /tmp/ci-cd-gate-both.out "gate actions: lint, test"
 assert_contains /tmp/ci-cd-gate-both.out "gate-ran-lint"
 assert_contains /tmp/ci-cd-gate-both.out "gate-ran-test"
-if rg --fixed-strings "gate-ran-format" /tmp/ci-cd-gate-both.out >/dev/null; then
+if grep -F "gate-ran-format" /tmp/ci-cd-gate-both.out >/dev/null; then
   fail "gate must not run the format action (it mutates)"
 fi
-if rg --fixed-strings "gate-ran-build" /tmp/ci-cd-gate-both.out >/dev/null; then
+if grep -F "gate-ran-build" /tmp/ci-cd-gate-both.out >/dev/null; then
   fail "gate must not run the build action (wrong stage for pre-push)"
 fi
 
@@ -341,10 +341,10 @@ assert_contains /tmp/ci-cd-gate-empty.out "no gate actions declared"
 # the auto-detected node:npm profile's lint/test leak into the gate.
 run_ci gate-detected-not-declared gate --target local --platform linux/amd64 >/tmp/ci-cd-gate-detected.out 2>&1
 assert_contains /tmp/ci-cd-gate-detected.out "no gate actions declared"
-if rg --fixed-strings "gate-detected-test-should-not-run" /tmp/ci-cd-gate-detected.out >/dev/null; then
+if grep -F "gate-detected-test-should-not-run" /tmp/ci-cd-gate-detected.out >/dev/null; then
   fail "gate must not run a detected-but-undeclared action"
 fi
-if rg "Missing script|npm run|action=lint|action=test" /tmp/ci-cd-gate-detected.out >/dev/null; then
+if grep -E "Missing script|npm run|action=lint|action=test" /tmp/ci-cd-gate-detected.out >/dev/null; then
   fail "gate must not resolve detected toolchain actions"
 fi
 
@@ -754,14 +754,14 @@ EOF
   : >"$GATE_DIR/passing/.git/ci-cd"
   run_gate passing
   test "$GATE_CODE" -eq 0 || fail "a passing gate must exit 0 without a checks directory: $(cat "$GATE_DIR/passing.out")"
-  assert_not_contains '^\s+at ' "$GATE_DIR/passing.out"
+  assert_not_contains '^[[:space:]]+at ' "$GATE_DIR/passing.out"
   gate_repo nodir "$GATE_DIR/exit3.json"
   : >"$GATE_DIR/nodir/.git/ci-cd"
   run_gate nodir
   test "$GATE_CODE" -eq 3 || fail "the gate must exit 3, got $GATE_CODE: $(cat "$GATE_DIR/nodir.out")"
   assert_contains "$GATE_DIR/nodir.out" "gate-ran-lint"
   assert_contains "$GATE_DIR/nodir.out" "ci-cd: gate wrote no record: "
-  assert_not_contains '^\s+at ' "$GATE_DIR/nodir.out"
+  assert_not_contains '^[[:space:]]+at ' "$GATE_DIR/nodir.out"
 
   # A push names the pushed commit, not HEAD.
   gate_repo pushed "$ROOT/tests/fixtures/gate-failing/.ci-cd.json"
@@ -855,7 +855,7 @@ EOF
     test "$GATE_CODE" -eq 3 || fail "$broken: the gate must exit 3, got $GATE_CODE: $(cat "$GATE_DIR/unwritable.out")"
     assert_contains "$GATE_DIR/unwritable.out" "gate-ran-lint"
     assert_contains "$GATE_DIR/unwritable.out" "ci-cd: gate wrote no record: "
-    assert_not_contains '^\s+at ' "$GATE_DIR/unwritable.out"
+    assert_not_contains '^[[:space:]]+at ' "$GATE_DIR/unwritable.out"
     assert_no_tmp
     test ! -f "$RECORD" || fail "$broken: a gate that says it wrote no record wrote one"
     rm -rf "$RECORD" "$LOG"
@@ -2146,7 +2146,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     "ci-cd: gate result: $RESULT"; do
     assert_contains "$STAGES_DIR/full.out" "$line"
   done
-  order=$(rg --only-matching --replace '$1' '^ci-cd: stage ([a-z0-9]+)' "$STAGES_DIR/full.out" | uniq | tr '\n' ' ')
+  order=$(grep -oE '^ci-cd: stage [a-z0-9]+' "$STAGES_DIR/full.out" | cut -d ' ' -f 3 | uniq | tr '\n' ' ')
   test "$order" = 'setup lint typecheck unit integration e2e coverage vulns ' || fail "the stages must run in order: $order"
   # The reports, by stage; a .info report is LCOV.
   for file in unit/junit.xml unit/coverage.lcov integration/junit.xml integration/coverage.lcov; do
@@ -2455,7 +2455,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     v2_gate fast --mode fast
     assert_code 0 "a fast check with an unknown lockfile ($setup)"
     assert_stages "$RESULT" 'setup:pass lint:pass typecheck:pass unit:pass'
-    rg --quiet '^ci-cd: stage setup runs: no file of [0-9a-f]{12} matches the lockfiles (nope|app)[.]lock$' "$STAGES_DIR/fast.out" ||
+    grep -qE '^ci-cd: stage setup runs: no file of [0-9a-f]{12} matches the lockfiles (nope|app)[.]lock$' "$STAGES_DIR/fast.out" ||
       fail "the fast check must say why setup runs: $(cat "$STAGES_DIR/fast.out")"
     git -C "$STAGES_DIR/fast" checkout -q -- .ci-cd.json
   done
@@ -2478,7 +2478,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_code 0 "a fast check over its budget"
     assert_gate_schema "$RESULT"
     assert_json "$RESULT" "r.over_budget === true && r.verdict === 'pass'"
-    rg --quiet '^ci-cd: fast check took [0-9]+\.[0-9] s, over the 1 s budget \(D4\)$' "$STAGES_DIR/fast.out" ||
+    grep -qE '^ci-cd: fast check took [0-9]+\.[0-9] s, over the 1 s budget \(D4\)$' "$STAGES_DIR/fast.out" ||
       fail "the over-budget line is missing: $(cat "$STAGES_DIR/fast.out")"
   ) || exit 1
 
@@ -2566,7 +2566,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }]) && r.quarantined.length === 0"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed; running it once more'
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: flaky test, failed and then passed: test/math.test.js::adds'
-  rg --quiet 'name="adds".*<failure' "$RETRY_REPORTS/junit.first.xml" || fail "junit.first.xml must hold the failed adds"
+  grep -q 'name="adds".*<failure' "$RETRY_REPORTS/junit.first.xml" || fail "junit.first.xml must hold the failed adds"
   assert_not_contains 'name="adds".*<failure' "$RETRY_REPORTS/junit.xml"
 
   # A test that fails twice fails the stage; it is no flake.
@@ -2606,7 +2606,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     retry_gate "${skipped%% *}" --mode full
     assert_code 1 "a skipped testcase that failed (${skipped%% *})"
     assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.quarantined.length === 1"
-    rg --quiet --fixed-strings --line-regexp "ci-cd: stage unit: failed tests: ${skipped#* }" "$STAGES_DIR/retry.out" ||
+    grep -qFx "ci-cd: stage unit: failed tests: ${skipped#* }" "$STAGES_DIR/retry.out" ||
       fail "a skipped testcase that failed must be the only failed test: $(cat "$STAGES_DIR/retry.out")"
   done
   # A pytest report: no file attribute, so the ID takes the classname.
