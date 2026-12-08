@@ -1279,3 +1279,21 @@ Release discipline:
 Breaking runner-contract changes require a new major tag such as `v2`. This
 includes incompatible changes to CLI flags, config schema semantics, generic
 environment variables, action names, artifact behavior, or exit-code behavior.
+
+## Running The Tests
+
+`sh tests/run.sh` runs the suite in a clone of this repo. It uses the repo's own
+files and fakes, and these public tools on `PATH`:
+
+- `node` and `npm`, with access to the npm registry: the suite runs `npm ci` first.
+- `git`.
+- A POSIX `sh` and the POSIX utilities, such as `grep`, `sed`, `awk` and `find`.
+- `python3` and `go`, for the Python and Go fixtures. `ci vulns --ages` also
+  reads TOML files with `python3`.
+- `pnpm`, for the fixture that reads `pnpm config get ci`.
+- `pgrep` and `pkill`, for the cases that stop a gate or a check.
+- `yes`, for the case that writes a log of several MB.
+- `mktemp`, `tar` and GNU `stat` (the suite calls `stat -c`).
+
+The suite fakes every other tool that it calls, such as `osv-scanner`,
+`diff-cover`, `uv`, `gh`, `cosign` and `syft`.
