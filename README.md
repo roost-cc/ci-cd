@@ -311,11 +311,15 @@ fails. A failed test stage keeps the reports it wrote.
 
 The reports directory is `$CI_ARTIFACTS_DIR/gate` when `CI_ARTIFACTS_DIR` is
 set, else `<git-common-dir>/ci-cd/gate/<commit>/`, beside the check records.
-Each run writes its reports in a directory of its own beside it
+Each run collects its reports in a directory of its own beside it
 (`<reports directory>.run-XXXXXX`), and at the end moves that directory into
-place with one rename, over the directory of an earlier run. So a run reads
-only the reports it wrote, also when another run of the same commit runs at
-the same time, and a reader of the reports directory sees one whole run.
+place, over the directory of an earlier run. So the reports directory holds
+the reports of one whole run, never a mix of two runs. While a run moves its
+directory into place, the reports directory is absent for a moment. Two runs
+of the same commit in separate checkouts collect only their own reports, as
+two `check` runs do: each has a worktree of its own. Two `gate` runs in one
+checkout at the same time share the report paths that the stage commands
+write, so one run can collect a report of the other.
 Without either (not a git checkout and no `CI_ARTIFACTS_DIR`), a version 2
 `gate` fails before it runs a stage.
 
