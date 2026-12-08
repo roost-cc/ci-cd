@@ -167,8 +167,10 @@ Every v1 key keeps its meaning, with these changes:
   `integration`, `e2e`, `coverage` and `vulns`. Each one is
   `{ "skip": "<reason>" }` and nothing else, or its settings.
 - `setup`, `lint`, `typecheck`, `unit`, `integration` and `e2e` run commands:
-  they take the fields of an action (`commands`, `helpers`, `env`,
-  `working_directory`, `required_tools`, `required_env`). `setup` also names
+  they take these fields of an action and no other: `commands`, `helpers`,
+  `env`, `working_directory`, `required_tools`, `required_env`. Each runs at
+  least one command or helper: an empty `commands` or `helpers` list is an
+  error, and so is `skip_if_missing`. `setup` also names
   its `lockfiles`, the files whose change makes the fast check run it. The test
   stages `unit`, `integration` and `e2e` also name their `reports`: `junit`
   and `coverage`, paths relative to the stage's working directory. All test

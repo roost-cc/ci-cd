@@ -182,21 +182,40 @@
         "skip": { "type": "string", "minLength": 1 }
       }
     },
-    "command-stage": {
-      "title": "A stage that runs commands. It takes the fields of an action.",
-      "$ref": "#/$defs/action",
+    "stage-fields": {
+      "title": "The fields of an action that a stage that runs commands takes. It runs at least one command or helper.",
       "type": "object",
+      "properties": {
+        "commands": { "$ref": "#/$defs/action/properties/commands", "type": "array", "minItems": 1 },
+        "helpers": {
+          "$ref": "#/$defs/action/properties/helpers",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "array", "minItems": 1 }
+        },
+        "env": { "$ref": "#/$defs/action/properties/env" },
+        "working_directory": { "$ref": "#/$defs/action/properties/working_directory" },
+        "required_tools": { "$ref": "#/$defs/action/properties/required_tools" },
+        "required_env": { "$ref": "#/$defs/action/properties/required_env" }
+      },
       "if": { "not": { "required": ["helpers"] } },
       "then": {
         "description": "a stage runs commands (or helpers), or sets skip to its reason",
         "required": ["commands"]
       }
     },
+    "command-stage": {
+      "description": "a stage that runs commands takes only commands, helpers, env, working_directory, required_tools and required_env",
+      "$ref": "#/$defs/stage-fields",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
     "setup-stage": {
-      "description": "setup names its lockfiles, the files whose change makes the fast check run it",
-      "$ref": "#/$defs/command-stage",
+      "description": "setup takes the fields of a stage that runs commands and lockfiles, the files whose change makes the fast check run it",
+      "$ref": "#/$defs/stage-fields",
       "type": "object",
       "required": ["lockfiles"],
+      "unevaluatedProperties": false,
       "properties": {
         "lockfiles": {
           "type": "array",
@@ -206,10 +225,11 @@
       }
     },
     "test-stage": {
-      "description": "a test stage names its reports, or sets skip to its reason",
-      "$ref": "#/$defs/command-stage",
+      "description": "a test stage takes the fields of a stage that runs commands and its reports, or sets skip to its reason",
+      "$ref": "#/$defs/stage-fields",
       "type": "object",
       "required": ["reports"],
+      "unevaluatedProperties": false,
       "properties": {
         "reports": {
           "description": "a test stage's reports are junit and coverage, the paths its commands write them to, relative to its working directory",
