@@ -419,8 +419,11 @@ opens no bug.
   profile to Cobertura, must run in the command that runs the tests, also when
   the tests fail, and that command must exit with the tests' exit code.
   Otherwise the quarantine rule never applies to that stage.
-- **Retry, full mode only.** In the full mode, a test stage that failed runs
-  once more, and the rerun decides the stage, again with the quarantine rule.
+- **Retry, full mode only.** In the full mode, a test stage whose commands
+  exited non-zero, and that the quarantine rule does not pass, runs once more.
+  The rerun decides the stage, again with the quarantine rule. A stage that
+  fails in another way gets no rerun: for example, its commands pass but a
+  report is missing, or a required tool or environment variable is missing.
   The first run's report stays as `<stage>/junit.first.xml`. Each test that
   failed in the first run and passed in the rerun is a flake: it goes in
   `gate.json` `flakes` with its stage. When two testcases share one test ID,
