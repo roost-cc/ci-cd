@@ -2621,6 +2621,47 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   stale_case ':' check HEAD --target nowhere
   git -C "$STAGES_DIR/stale" checkout -q -- .
 
+  # A push that runs no stage keeps the gate result of ci check: a promoting
+  # push, a refused one, and a push to another branch of a check-record repo.
+  v2_repo kept gate-v2-full
+  edit_config kept 'c.promotion = "check-record"; c.stages.lint.commands = ["true"]'
+  git_commit "$STAGES_DIR/kept" check-record
+  covered 100 100
+  env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" check HEAD --working-directory "$STAGES_DIR/kept" >|"$STAGES_DIR/kept-check.out" 2>&1 ||
+    fail "the check of the kept repo must pass: $(cat "$STAGES_DIR/kept-check.out")"
+  KEPT_HEAD=$(git -C "$STAGES_DIR/kept" rev-parse HEAD)
+  KEPT="$STAGES_DIR/kept/.git/ci-cd/gate/$KEPT_HEAD/gate.json"
+  cp "$KEPT" "$STAGES_DIR/kept-gate.json"
+  kept_push() {
+    (
+      export PRE_COMMIT_REMOTE_BRANCH=$1 PRE_COMMIT_TO_REF="$KEPT_HEAD"
+      v2_gate kept
+      assert_code "$2" "$3"
+    ) || exit 1
+    cmp -s "$KEPT" "$STAGES_DIR/kept-gate.json" || fail "$3 must keep the gate.json of ci check"
+  }
+  kept_push refs/heads/main 0 "a promoting push"
+  kept_push refs/heads/topic 0 "a push to another branch"
+  node -e '
+    const fs = require("node:fs");
+    const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    fs.writeFileSync(process.argv[1], JSON.stringify({ ...r, verdict: "fail" }));
+  ' "$STAGES_DIR/kept/.git/ci-cd/checks/$KEPT_HEAD.json"
+  kept_push refs/heads/main 1 "a refused push"
+  # A v1 gate or check removes nothing, pass or fail; nor does a check of a
+  # name that is no commit.
+  v2_repo kept-v1 gate-test-only
+  (
+    export CI_ARTIFACTS_DIR="$STAGES_DIR/kept-artifacts"
+    mkdir -p "$CI_ARTIFACTS_DIR/gate"
+    for command in gate 'gate --mode full' 'check HEAD' 'check no-such-commit'; do
+      printf '{ "earlier": true }\n' >|"$CI_ARTIFACTS_DIR/gate/gate.json"
+      env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" $command --working-directory "$STAGES_DIR/kept-v1" \
+        >|"$STAGES_DIR/kept-v1.out" 2>&1 || true
+      assert_contains "$CI_ARTIFACTS_DIR/gate/gate.json" '"earlier": true'
+    done
+  ) || exit 1
+
   # The options.
   "$ROOT/bin/ci" help >"$STAGES_DIR/help.out"
   assert_contains "$STAGES_DIR/help.out" "bin/ci gate [--mode full|fast] [--budget-seconds <n>]"

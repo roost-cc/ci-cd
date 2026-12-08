@@ -320,10 +320,15 @@ Without either (not a git checkout and no `CI_ARTIFACTS_DIR`), a version 2
 `gate` fails before it runs a stage.
 
 Every version 2 run that starts its stages, pass or fail, writes the gate
-result `gate.json` there. `gate` and `check` remove the `gate.json` of an
-earlier run when they start, so a run that fails before its stages (an
-invalid `.ci-cd.json` or quarantine list, an unknown `--target`, missing npm
-dependencies) leaves no `gate.json` to be read as its own.
+result `gate.json` there. A run removes the `gate.json` of an earlier run
+when it starts its stages, and when it fails before it knows that it runs no
+stage (an invalid `.ci-cd.json` or quarantine list, an unknown `--target`,
+missing npm dependencies). So such a run leaves no `gate.json` to be read as
+its own. A run that runs no stage leaves an earlier `gate.json` as it is: a
+`gate` or `check` on a version 1 file, and a `gate` that a push to a
+`check-record` repo starts, also when it refuses the push. So the push keeps
+the `gate.json` that `check` wrote. A command that cannot start a run (an
+option it does not know, `check` of a name that is no commit) leaves it too.
 Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
 
 ```json
