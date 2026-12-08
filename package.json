@@ -1,7 +1,6 @@
 {
   "name": "ci-cd",
   "private": true,
-  "type": "module",
   "description": "Runtime dependencies of bin/ci's v2 code paths. A v1 repo needs none of them.",
   "dependencies": {
     "ajv": "^8.20.0",
