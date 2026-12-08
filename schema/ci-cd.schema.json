@@ -22,7 +22,7 @@
           "type": "object",
           "required": ["name"],
           "properties": {
-            "name": { "type": "string", "minLength": 1 }
+            "name": { "$ref": "#/$defs/text" }
           },
           "additionalProperties": true
         },
@@ -179,8 +179,14 @@
       "required": ["skip"],
       "additionalProperties": false,
       "properties": {
-        "skip": { "type": "string", "minLength": 1 }
+        "skip": { "$ref": "#/$defs/text" }
       }
+    },
+    "text": {
+      "title": "A string that holds more than spaces and line breaks: a command, a script, a reason or a name.",
+      "description": "must not be blank",
+      "type": "string",
+      "not": { "pattern": "^\\s*$" }
     },
     "stage-fields": {
       "title": "The fields of an action that a stage that runs commands takes. It runs at least one command or helper.",
@@ -384,18 +390,17 @@
         "commands": {
           "type": "array",
           "items": {
-            "oneOf": [
-              { "type": "string", "minLength": 1 },
-              {
-                "type": "object",
-                "required": ["command"],
-                "properties": {
-                  "name": { "type": "string" },
-                  "command": { "type": "string", "minLength": 1 }
-                },
-                "additionalProperties": true
-              }
-            ]
+            "if": { "type": "string" },
+            "then": { "$ref": "#/$defs/text" },
+            "else": {
+              "type": "object",
+              "required": ["command"],
+              "properties": {
+                "name": { "type": "string" },
+                "command": { "$ref": "#/$defs/text" }
+              },
+              "additionalProperties": true
+            }
           }
         },
         "env": {
@@ -443,7 +448,7 @@
                 "required": ["script"],
                 "properties": {
                   "manager": { "enum": ["npm", "pnpm", "yarn", "bun"] },
-                  "script": { "type": "string", "minLength": 1 }
+                  "script": { "$ref": "#/$defs/text" }
                 },
                 "additionalProperties": true
               }

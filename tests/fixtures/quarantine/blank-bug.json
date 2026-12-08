@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "tests": [
+    {
+      "id": "tests/unit/cart.test.js::adds an item",
+      "bug": " "
+    }
+  ]
+}

@@ -242,6 +242,12 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses actions-test 'actions.test: version 2 declares'
   refuses top-level-vulns 'vulns: version 2 declares vulns as stages.vulns'
   refuses mixed-coverage-formats 'stages: all test stages write one coverage format'
+  # A command, a script, a skip reason or a name of spaces and line breaks is blank.
+  refuses stage-blank-command 'stages.lint.commands[0]: must not be blank'
+  refuses stage-blank-command-object 'stages.lint.commands[0].command: must not be blank'
+  refuses stage-blank-helper-script 'stages.lint.helpers.node[0].script: must not be blank'
+  refuses stage-blank-skip 'stages.lint.skip: must not be blank'
+  refuses blank-project-name 'project.name: must not be blank'
 
   # promotion queue: the queue lands the repo's changes (v1 and v2).
   printf '{ "version": 1, "project": { "name": "queue" }, "promotion": "queue", "actions": {} }\n' >"$V2_DIR/queue-v1.json"
@@ -265,6 +271,8 @@ printf 'test: validate checks a version 2 file against its schema\n'
   test ! -s "$V2_DIR/quarantine-valid.out" || fail "a valid quarantine list has no errors: $(cat "$V2_DIR/quarantine-valid.out")"
   quarantine_errors no-bug >"$V2_DIR/quarantine-no-bug.out"
   assert_contains "$V2_DIR/quarantine-no-bug.out" "tests[0].bug: is required"
+  quarantine_errors blank-bug >"$V2_DIR/quarantine-blank-bug.out"
+  assert_contains "$V2_DIR/quarantine-blank-bug.out" "tests[0].bug: must not be blank"
 ) || exit 1
 
 printf 'test: without node_modules, version 1 runs and version 2 names npm ci\n'
