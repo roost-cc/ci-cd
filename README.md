@@ -178,7 +178,12 @@ Every v1 key keeps its meaning, with these changes:
   (`.xml`).
 - `coverage` and `vulns` are built in: they take settings, not commands.
   `coverage` sets `changed_lines` and `floor` (percentages, 0 to 100) and
-  `exclude` (globs, may be empty). `vulns` sets `fail_on`.
+  `exclude` (globs, may be empty). The `exclude` globs match a file's path
+  relative to the root of the git checkout, not to the directory of
+  `.ci-cd.json`: with `.ci-cd.json` in `sub/`, `sub/vendor/**` excludes
+  `sub/vendor/`, and `vendor/**` excludes nothing. A glob also matches a
+  file's name, so `*.min.js` excludes such a file in any directory.
+  `vulns` sets `fail_on`.
 - `actions` may not hold `lint`, `typecheck` or `test`, and the top-level
   `vulns` block moves to `stages.vulns`.
 - `promotion` and `quarantine` are required. `quarantine` is the path of the
