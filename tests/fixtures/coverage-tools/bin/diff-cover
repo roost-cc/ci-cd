@@ -8,9 +8,11 @@
 # exists; <stage> is the name of the report's directory.
 # It appends its arguments, one run per line, to $FAKE_DIFF_COVER_DIR/args, and
 # fails when a report (an argument before the first option) does not exist.
+# It prints $FAKE_DIFF_COVER_DIR/stdout when that file exists.
 set -eu
 
 printf '%s\n' "$*" >>"$FAKE_DIFF_COVER_DIR/args"
+if [ -e "$FAKE_DIFF_COVER_DIR/stdout" ]; then cat "$FAKE_DIFF_COVER_DIR/stdout"; fi
 
 reports=0
 for arg in "$@"; do

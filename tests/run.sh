@@ -2246,6 +2246,15 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   test "$(diff_cover_args 4 | cut -d' ' -f1)" = "$(dirname "$RESULT")/integration/coverage.lcov" ||
     fail "the integration report's own run: $(cat "$FAKE_DIFF_COVER_DIR/args")"
 
+  # coverage passes when diff-cover prints more than 1 MiB: Node's default
+  # output limit for a child process would kill it.
+  covered 100 100
+  head -c 2097152 /dev/zero | tr '\0' x >|"$FAKE_DIFF_COVER_DIR/stdout"
+  v2_gate cov --mode full
+  rm "$FAKE_DIFF_COVER_DIR/stdout"
+  assert_code 0 "a diff-cover that prints 2 MiB"
+  assert_json "$RESULT" "r.coverage.changed_lines === 100 && r.coverage.total === 100"
+
   # Coverage fails when the total counts no line, whatever the floor, and when
   # one stage's report counts no line while the other's does (E70 R8).
   counts_no_line() {
