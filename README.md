@@ -298,8 +298,13 @@ fails. A failed test stage keeps the reports it wrote.
 
 The reports directory is `$CI_ARTIFACTS_DIR/gate` when `CI_ARTIFACTS_DIR` is
 set, else `<git-common-dir>/ci-cd/gate/<commit>/`, beside the check records.
-`gate` empties it when a run starts. Without either (not a git checkout and no
-`CI_ARTIFACTS_DIR`), a version 2 `gate` fails before it runs a stage.
+Each run writes its reports in a directory of its own beside it
+(`<reports directory>.run-XXXXXX`), and at the end moves that directory into
+place with one rename, over the directory of an earlier run. So a run reads
+only the reports it wrote, also when another run of the same commit runs at
+the same time, and a reader of the reports directory sees one whole run.
+Without either (not a git checkout and no `CI_ARTIFACTS_DIR`), a version 2
+`gate` fails before it runs a stage.
 
 Every version 2 run that starts its stages, pass or fail, writes the gate
 result `gate.json` there.

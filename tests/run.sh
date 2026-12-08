@@ -2068,6 +2068,12 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_stages() {
     assert_json "$1" "r.stages.map((s) => s.name + ':' + s.status).join(' ') === '$2'"
   }
+  # Line $1 of the fake diff-cover's arguments in the directory $2 (default
+  # FAKE_DIFF_COVER_DIR), with each run's own reports directory (<dir>.run-XXXXXX)
+  # named as the reports directory it becomes.
+  diff_cover_args() {
+    sed -n "$1p" "${2:-$FAKE_DIFF_COVER_DIR}/args" | sed -E 's/[.]run-[A-Za-z0-9]{6}//g'
+  }
 
   # Full mode: every stage runs past the failed lint, in order; each skip prints its reason.
   v2_repo full gate-v2-full
@@ -2153,10 +2159,10 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   # options; the first compares with the base, the second with the empty tree.
   cov_reports="$(dirname "$RESULT")/unit/coverage.lcov $(dirname "$RESULT")/integration/coverage.lcov"
   cov_options='--exclude app/vendor/** gen/** --ignore-staged --ignore-unstaged'
-  test "$(sed -n 1p "$FAKE_DIFF_COVER_DIR/args")" = \
+  test "$(diff_cover_args 1)" = \
     "$cov_reports $cov_options --compare-branch=$cov_base --format json:$(dirname "$RESULT")/coverage/changed.json" ||
     fail "the changed-line run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
-  test "$(sed -n 2p "$FAKE_DIFF_COVER_DIR/args")" = \
+  test "$(diff_cover_args 2)" = \
     "$cov_reports $cov_options --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total.json" ||
     fail "the total run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
   assert_file_exists "$(dirname "$RESULT")/coverage/total.json"
@@ -2227,6 +2233,42 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_gate_schema "$STAGES_DIR/checked/.git/ci-cd/gate/$HEAD/gate.json"
   assert_json "$STAGES_DIR/checked/.git/ci-cd/gate/$HEAD/gate.json" "r.mode === 'full' && r.stages.length === 8"
   assert_json "$STAGES_DIR/checked/.git/ci-cd/checks/$HEAD.json" "r.by === 'check' && r.steps[0] === 'setup'"
+
+  # Two runs of one commit do not share reports: a gate that runs while a check
+  # waits in its integration stage leaves the check's unit report alone.
+  v2_repo shared gate-v2-full
+  SHARED_WAIT="$STAGES_DIR/shared-wait"
+  mkdir -p "$SHARED_WAIT"
+  WAIT_COMMAND='[ -z "${SHARED_WAIT:-}" ] || { : >"$SHARED_WAIT/waiting"; until [ -e "$SHARED_WAIT/go" ]; do sleep 0.1; done; }'
+  export WAIT_COMMAND
+  edit_config shared 'c.stages.lint.commands = ["true"]; c.stages.integration.commands.unshift(process.env.WAIT_COMMAND)'
+  git_commit "$STAGES_DIR/shared" wait
+  covered 100 100
+  cp -R "$FAKE_DIFF_COVER_DIR" "$STAGES_DIR/diff-cover-check"
+  env TMPDIR="$STAGES_DIR/tmp" SHARED_WAIT="$SHARED_WAIT" FAKE_DIFF_COVER_DIR="$STAGES_DIR/diff-cover-check" \
+    "$ROOT/bin/ci" check HEAD --working-directory "$STAGES_DIR/shared" >"$STAGES_DIR/shared-check.out" 2>&1 &
+  check_pid=$!
+  tries=0
+  until [ -e "$SHARED_WAIT/waiting" ]; do
+    tries=$((tries + 1))
+    test "$tries" -lt 100 || fail "the check did not reach its integration stage: $(cat "$STAGES_DIR/shared-check.out")"
+    sleep 0.1
+  done
+  v2_gate shared --mode full
+  assert_code 0 "a gate beside a running check"
+  : >"$SHARED_WAIT/go"
+  set +e
+  wait "$check_pid"
+  check_code=$?
+  set -e
+  test "$check_code" -eq 0 || fail "the check beside a gate must pass: $(cat "$STAGES_DIR/shared-check.out")"
+  shared_reports="$(dirname "$RESULT")/unit/coverage.lcov $(dirname "$RESULT")/integration/coverage.lcov"
+  test "$(diff_cover_args 1 "$STAGES_DIR/diff-cover-check" | cut -d' ' -f1-2)" = "$shared_reports" ||
+    fail "the check must pass diff-cover its own two reports: $(cat "$STAGES_DIR/diff-cover-check/args")"
+  assert_gate_schema "$RESULT"
+  ls "$STAGES_DIR/shared/.git/ci-cd/gate" >|"$STAGES_DIR/shared-gate.ls"
+  test "$(cat "$STAGES_DIR/shared-gate.ls")" = "$HEAD" ||
+    fail "the runs must leave only the reports directory: $(cat "$STAGES_DIR/shared-gate.ls")"
 
   # Fast mode: lint, typecheck and unit; setup only when a lockfile changed since the base.
   v2_repo fast gate-v2-fast
