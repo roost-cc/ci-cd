@@ -393,13 +393,14 @@ opens no bug.
   attribute (pytest, `go-junit-report`). For example, `test/math.test.js::adds`
   or `tests.test_net::test_timeout`. Character references in the attributes,
   such as `&#39;` or `&#10;`, are decoded first. A testcase failed when it
-  made its runner exit non-zero: it has an `error` child, or a `failure`
-  child and no `skipped` child, or a `failure` of type `hookFailed` beside a
-  `skipped` child that is not of type `todo`. So pytest's skipped test whose
-  fixture teardown raises (`skipped` and `error`) failed, and so did a
-  `node --test` test that calls `t.skip()` and whose `afterEach` hook throws.
-  `node --test` does not fail on a failing `todo` test, or on a test that
-  calls `t.skip()` and then throws: each has `skipped` and a `testCodeFailure`.
+  has a `failure` or an `error` child, unless it also has a `skipped` child of
+  type `todo` (`node --test` does not fail on a failing `todo` test). One rule
+  covers every runner, and the gate fails when in doubt. So a skipped pytest
+  test whose fixture teardown raises failed, and so did a pytest test that
+  failed and whose teardown then skips. A `node --test` test that calls
+  `t.skip()` and then throws, in its body or in a hook, failed too, although
+  `node --test` exits 0 when the body throws. This matters only when the
+  stage's commands already failed.
 - **Quarantine.** A test stage passes when its commands exit 0. When they exit
   non-zero, the stage still passes if the last command was the one that failed
   (so every command ran), both reports were collected, at least one testcase

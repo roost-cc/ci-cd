@@ -2532,13 +2532,17 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === false && r.stages[3].exit_code === 1"
   assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }])"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: quarantined test failed, ignored: test/math.test.js::slow network (BUG-7)'
-  # The report's failing todo tests "someday" and "todo hook", and "skip then
-  # throw" (each skipped and failure), are no failure: node --test exits 0 for them.
-  assert_not_contains 'someday|todo hook|skip then throw' "$STAGES_DIR/retry.out"
-  # A skipped testcase with an error or a hook failure counts as failed: its
-  # runner exits 1 for it, so quarantine does not pass the stage.
+  # The report's failing todo tests "someday" and "todo hook" (each skipped of
+  # type todo and failure) are no failure: node --test exits 0 for them.
+  assert_not_contains 'someday|todo hook' "$STAGES_DIR/retry.out"
+  # A testcase with a failure or an error child and a skipped child that is not
+  # of type todo counts as failed, so quarantine does not pass the stage. The
+  # pytest shapes and "skip then hook" make their runner exit 1; "skip then
+  # throw" does not (node exits 0), and the gate fails it anyway.
   for skipped in 'skipped-hook-failed test/math.test.js::skip then hook' \
-    'skipped-error tests.test_db::test_cleanup'; do
+    'skipped-throw test/math.test.js::skip then throw' \
+    'skipped-error tests.test_db::test_cleanup' \
+    'failure-skipped tests.test_db::test_rollback'; do
     retry_gate "${skipped%% *}" --mode full
     assert_code 1 "a skipped testcase that failed (${skipped%% *})"
     assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.quarantined.length === 1"
