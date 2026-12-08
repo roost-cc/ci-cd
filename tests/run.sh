@@ -2466,12 +2466,21 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   retry_gate pytest --mode full
   assert_code 0 "a failing quarantined test in a pytest report"
   assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
-  # A failing test that is not on the list still fails the stage.
+  # A failing test that is not on the list still fails the stage. Every
+  # quarantined test that failed is listed, once, whatever the verdict.
+  slow_network="[{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }]"
   retry_gate mixed --mode full
   assert_code 1 "a failing test beside a quarantined one"
-  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.quarantined.length === 0"
+  assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify($slow_network)"
   assert_contains "$STAGES_DIR/retry.out" 'ci-cd: stage unit: failed tests: test/math.test.js::adds'
   assert_not_contains 'failed tests: .*slow network' "$STAGES_DIR/retry.out"
+  # A quarantined test that fails in the first run is listed when the rerun passes.
+  retry_gate quarantined-then-passes --mode full
+  assert_code 0 "a quarantined test and a flaky one that fail once"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === true"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify($slow_network)"
+  assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }])"
 
   # A non-zero exit with no failed testcase in the report fails the stage.
   retry_gate crash --mode full

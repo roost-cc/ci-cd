@@ -380,8 +380,10 @@ opens no bug.
 - **Quarantine.** A test stage passes when its commands exit 0. When they exit
   non-zero, the stage still passes if the last command was the one that failed
   (so every command ran), both reports were collected, at least one testcase
-  failed, and every failed testcase is on the quarantine list. Each of them goes in `gate.json`
-  `quarantined` with its `bug`. A non-zero exit with no failed testcase (a
+  failed, and every failed testcase is on the quarantine list. Each
+  quarantined test that failed, in the first run or the rerun, goes in
+  `gate.json` `quarantined` with its `bug`, once, also when the stage fails on
+  another test. A non-zero exit with no failed testcase (a
   crash, a timeout, no report or one that is not valid XML) is a failure. A quarantined test runs, and its
   coverage counts.
 - **Retry, full mode only.** In the full mode, a test stage that failed runs

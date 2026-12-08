@@ -7,6 +7,9 @@
 #   quarantined-no-coverage
 #                as quarantined, but writes no coverage report
 #   mixed        "slow network" and "adds" fail
+#   quarantined-then-passes
+#                "slow network" and "adds" fail while the file $RETRY_MARKER
+#                is missing, and makes it; then both pass
 #   pytest       only the quarantined tests.test_net::test_timeout fails, in
 #                pytest's shape (no file attribute, a lone testsuite root)
 #   duplicate-id two testcases share the ID of "adds": one passes, one fails
@@ -58,6 +61,14 @@ case "${RETRY_CASE:?}" in
     node_report pass fail
     ;;
   mixed) node_report fail fail ;;
+  quarantined-then-passes)
+    if [ -e "${RETRY_MARKER:?}" ]; then
+      node_report pass pass
+    else
+      : >"$RETRY_MARKER"
+      node_report fail fail
+    fi
+    ;;
   pytest)
     cat >reports/unit.xml <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
