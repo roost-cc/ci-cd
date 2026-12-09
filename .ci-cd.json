@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "project": { "name": "ci-cd" },
+  "targets": { "local": {} },
+  "platforms": ["linux/amd64"],
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "required_tools": ["npm"],
+      "commands": ["npm ci"],
+      "lockfiles": ["package-lock.json", "package.json"]
+    },
+    "lint": {
+      "skip": "no linter; format and secret checks run in the pre-commit hooks, and the repo's own checks wait for the roadmap's public-project design"
+    },
+    "typecheck": { "skip": "no type checker: ci-cd is plain JavaScript and POSIX sh" },
+    "unit": {
+      "required_tools": ["npm", "node"],
+      "commands": ["npm run test:unit"],
+      "reports": { "junit": "reports/unit.xml", "coverage": "reports/unit.lcov" }
+    },
+    "integration": {
+      "skip": "tests/run.sh drives bin/ci against fixture repos, so it runs in e2e"
+    },
+    "e2e": {
+      "required_tools": ["npm", "node", "git", "python3", "go", "pnpm"],
+      "commands": ["npm run test:e2e"],
+      "reports": { "junit": "reports/e2e.xml", "coverage": "reports/e2e.lcov" }
+    },
+    "coverage": { "changed_lines": 70, "floor": 0, "exclude": ["node_modules/**"] },
+    "vulns": { "fail_on": "high" }
+  }
+}
