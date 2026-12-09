@@ -88,6 +88,30 @@ test('a create that never ends does not stop the poll loop', async () => {
   }
 });
 
+test('a --once run whose only job waits for a VM slot past its limit ends with the job record', () => {
+  const helpers = new URL('./helpers.mjs', import.meta.url).href;
+  const fake = new URL('./fake-provider.mjs', import.meta.url).href;
+  const cli = new URL('../../lib/queue/cli.mjs', import.meta.url).href;
+  // A process of its own, so that nothing else keeps it alive. The only slot
+  // goes to a leaked VM that the sweep cannot destroy.
+  const script = `
+    import { createRemotes, jobId } from '${helpers}';
+    import { createFakeProvider } from '${fake}';
+    import { startQueue } from '${cli}';
+    const setup = await createRemotes(['alpha']);
+    setup.pushRequest('alpha', jobId(1), { kind: 'test-only', repos: ['alpha'] });
+    const provider = createFakeProvider({ maxVms: 1, leaked: ['old-1'] });
+    provider.destroy = async () => { throw new Error('the provider is down'); };
+    const config = { ...setup.config, job: { ...setup.config.job, timeout_minutes: 0.005 } };
+    await startQueue({ config, provider, once: true, log: () => {} }).finished;
+    console.log((await setup.record(jobId(1))).verdict);
+    await setup.cleanup();
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'error\n');
+});
+
 test('bin/ci queue --help prints the queue usage', () => {
   const { code, output } = ci('queue', '--help');
   assert.equal(code, 0);
