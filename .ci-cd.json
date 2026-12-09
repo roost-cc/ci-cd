@@ -28,7 +28,7 @@
       "commands": ["npm run test:e2e"],
       "reports": { "junit": "reports/e2e.xml", "coverage": "reports/e2e.lcov" }
     },
-    "coverage": { "changed_lines": 70, "floor": 0, "exclude": ["node_modules/**"] },
+    "coverage": { "changed_lines": 70, "floor": 91, "exclude": ["node_modules/**"] },
     "vulns": { "fail_on": "high" }
   }
 }
