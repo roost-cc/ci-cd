@@ -1,12 +1,32 @@
 // A provider for the queue's tests: it makes no VM, and records every call.
+// Each fake VM has a disk in memory: `cat > <path>` with stdin writes a file,
+// and a job's `docker run … ci gate --mode full` writes a canned gate.json
+// under its CI_ARTIFACTS_DIR, which collect() copies off the VM.
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+// Design §3's example record holds a passing gate.json.
+const PASSING_GATE = JSON.parse(await readFile(new URL('./fixtures/record.json', import.meta.url), 'utf8')).repos[0]
+  .gate;
+
+const GATE_RUN = /^docker run .* -w \/work\/(\S+) -e CI_ARTIFACTS_DIR=(\S+) \S+ ci gate --mode full$/;
 
 /**
- * @param {{ maxVms?: number, leaked?: string[] }} [options]
- *   `leaked`: the ids of tagged VMs that exist before the queue starts.
+ * What the gate of a repo does on the fake VM: write a gate.json that passes
+ * or fails, write none, write one that fails the gate schema, or never end.
+ * @typedef {'pass' | 'fail' | 'missing' | 'invalid' | 'hang'} FakeGate
  */
-export function createFakeProvider({ maxVms = 2, leaked = [] } = {}) {
+
+/**
+ * @param {{ maxVms?: number, leaked?: string[], gates?: Record<string, FakeGate> }} [options]
+ *   `leaked`: the ids of tagged VMs that exist before the queue starts.
+ *   `gates`: what each repo's gate does, by repo name; `pass` for a repo it does not name.
+ */
+export function createFakeProvider({ maxVms = 2, leaked = [], gates = {} } = {}) {
   /** @type {Map<string, { id: string }>} The VMs that exist now. */
   const vms = new Map(leaked.map((id) => [id, { id }]));
+  /** @type {Map<string, Map<string, Buffer>>} Each VM's files, by VM id; kept after the VM is destroyed. */
+  const disks = new Map();
   /** @type {unknown[][]} */
   const calls = [];
   let made = 0;
@@ -19,6 +39,7 @@ export function createFakeProvider({ maxVms = 2, leaked = [] } = {}) {
     maxVms,
     calls,
     vms,
+    disks,
     /** The most VMs that existed at one time, leaked VMs included. */
     get peak() {
       return peak;
@@ -39,16 +60,40 @@ export function createFakeProvider({ maxVms = 2, leaked = [] } = {}) {
       made += 1;
       const vm = { id: `vm-${made}` };
       vms.set(vm.id, vm);
+      disks.set(vm.id, new Map());
       peak = Math.max(peak, vms.size);
       if (held) await held;
       return vm;
     },
-    async run(vm, command) {
+    async run(vm, command, { stdin, onOutput } = {}) {
       calls.push(['run', vm.id, command]);
-      return 0;
+      const disk = disks.get(vm.id);
+      if (stdin) {
+        const chunks = [];
+        for await (const chunk of stdin) chunks.push(chunk);
+        const target = /^cat > (\S+)$/.exec(command)?.[1];
+        if (target) disk.set(target, Buffer.concat(chunks));
+      }
+      const gateRun = GATE_RUN.exec(command);
+      if (!gateRun) return 0;
+      const [, repo, artifactsDir] = gateRun;
+      const gate = gates[repo] ?? 'pass';
+      if (gate === 'hang') return new Promise(() => {});
+      onOutput?.(Buffer.from(`ci-cd: gate of ${repo}: ${gate}\n`));
+      const resultPath = `${artifactsDir}/gate/gate.json`;
+      if (gate === 'pass' || gate === 'fail')
+        disk.set(resultPath, Buffer.from(JSON.stringify({ ...PASSING_GATE, verdict: gate })));
+      if (gate === 'invalid') disk.set(resultPath, Buffer.from(JSON.stringify({ schema: 'ci-cd-gate/v1' })));
+      return gate === 'pass' ? 0 : 1;
     },
     async collect(vm, remotePath, localDir) {
       calls.push(['collect', vm.id, remotePath, localDir]);
+      for (const [path, data] of disks.get(vm.id) ?? []) {
+        if (!path.startsWith(`${remotePath}/`)) continue;
+        const local = join(localDir, path.slice(remotePath.length + 1));
+        await mkdir(dirname(local), { recursive: true });
+        await writeFile(local, data);
+      }
     },
     async destroy(vm) {
       calls.push(['destroy', vm.id]);

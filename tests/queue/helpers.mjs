@@ -1,6 +1,7 @@
 // Local git remotes for the queue's tests: bare repos in a temporary directory,
 // reached by file:// URLs, and a client that pushes queue requests to them.
 import { execFileSync } from 'node:child_process';
+import { rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,9 +65,9 @@ export async function createRemotes(names) {
      * it is not a string), or with `plain`, the commit itself.
      * @returns {string} the commit
      */
-    pushRequest(name, id, message, { plain = false } = {}) {
+    pushRequest(name, id, message, { plain = false, files = {} } = {}) {
       const work = join(dir, 'clients', name);
-      git([...AUTHOR, 'commit', '-q', '--allow-empty', '-m', `change for ${id}`], work);
+      commitFiles(work, files, `change for ${id}`);
       if (plain) {
         git(['push', '-q', remotePath(dir, name), `HEAD:refs/queue/${id}`], work);
       } else {
@@ -75,6 +76,19 @@ export async function createRemotes(names) {
         git(['push', '-q', remotePath(dir, name), `refs/tags/request:refs/queue/${id}`], work);
       }
       return git(['rev-parse', 'HEAD'], work);
+    },
+    /**
+     * Pushes a new commit to the remote's main from a second clone, with
+     * `files` (path → text) written in it, as another change that landed.
+     * @returns {string} the commit
+     */
+    advanceMain(name, files = {}) {
+      const other = join(dir, 'others', name);
+      rmSync(other, { recursive: true, force: true });
+      git(['clone', '-q', remotePath(dir, name), other]);
+      commitFiles(other, files, 'another change');
+      git(['push', '-q', 'origin', 'main'], other);
+      return git(['rev-parse', 'HEAD'], other);
     },
     /** The job IDs of the remote's refs/queue/* refs. */
     queueRefs(name) {
@@ -102,12 +116,15 @@ export async function createRemotes(names) {
         throw error;
       }
     },
-    /** Runs one poll of a queue on this config; resolves to its log lines. */
-    async pollOnce(overrides = {}) {
+    /**
+     * Runs one poll of a queue on this config, and waits for the jobs it
+     * starts; resolves to its log lines.
+     */
+    async pollOnce(overrides = {}, provider = createFakeProvider()) {
       const lines = [];
       const queue = startQueue({
         config: { ...config, ...overrides },
-        provider: createFakeProvider(),
+        provider,
         once: true,
         log: (line) => lines.push(line),
       });
@@ -120,4 +137,11 @@ export async function createRemotes(names) {
 
 function remotePath(dir, name) {
   return join(dir, 'remotes', `${name}.git`);
+}
+
+// Writes `files` (path → text) in the checkout `work` and commits them.
+function commitFiles(work, files, message) {
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(work, path), text);
+  git(['add', '-A'], work);
+  git([...AUTHOR, 'commit', '-q', '--allow-empty', '-m', message], work);
 }

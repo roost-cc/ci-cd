@@ -61,9 +61,9 @@ test("a request in both repos it names becomes one job, with each repo's commit"
   const clone = join(setup.config.work_dir, 'repos', 'alpha.git');
   assert.equal(git(['cat-file', '-t', `refs/queue/${id}`], clone), 'tag');
 
-  const lines = await setup.pollOnce();
-  assert.deepEqual(lines, [`job ${id}: test-only request complete in alpha, beta`]);
-  assert.deepEqual(await setup.recordFiles(), []);
+  // The poll runs the job.
+  assert.deepEqual(await setup.pollOnce(), []);
+  assert.equal((await setup.record(id)).verdict, 'pass');
 });
 
 test('a request seen in only one of its repos makes no job and is held', async () => {
@@ -203,13 +203,15 @@ test('a ref whose delete fails is deleted again at the next poll, with no second
 test('--once on two repos rejects the invalid request and hands on the complete one', async () => {
   const complete = jobId(2);
   const invalid = jobId(1);
-  setup.pushRequest('alpha', complete, BOTH);
-  setup.pushRequest('beta', complete, BOTH);
+  // S-1923 lands a landing job; until then the queue only names it.
+  const landing = { ...BOTH, kind: 'landing' };
+  setup.pushRequest('alpha', complete, landing);
+  setup.pushRequest('beta', complete, landing);
   setup.pushRequest('alpha', invalid, { kind: 'test-only' });
   const lines = await setup.pollOnce();
   assert.deepEqual(lines, [
     `job ${invalid}: rejected: alpha: the tag's message is not a queue request: repos: is required: a queue request holds kind and repos, and nothing else`,
-    `job ${complete}: test-only request complete in alpha, beta`,
+    `job ${complete}: landing request complete in alpha, beta`,
   ]);
   assert.deepEqual(await setup.recordFiles(), [`${invalid}.json`]);
   assert.deepEqual(await readdir(setup.publishDir), [`${invalid}.json`]);

@@ -1231,10 +1231,13 @@ bin/ci queue serve --config <path> [--once]
 
 `queue serve` starts the gate queue: a service that tests each change on its
 merge result before it lands. At each poll it reads the queue requests, rejects
-the invalid ones and finds the complete ones; it does not run a job yet.
+the invalid ones, and runs each complete test-only request as a job; it does
+not land a landing request yet.
 Without `--once` it polls every `poll_seconds` until `SIGINT` or `SIGTERM`.
-With `--once` it runs one poll and exits 0. On `SIGINT` or `SIGTERM` it stops
-polling, destroys the VMs of the running jobs and exits 0.
+With `--once` it runs one poll, waits for the jobs it started, and exits 0. On
+`SIGINT` or `SIGTERM` it stops polling, destroys the VMs of the running jobs and
+exits 0. A job that the stop ends writes no record, so its refs stay and the
+next start runs it again.
 
 ### Queue requests
 
@@ -1282,6 +1285,53 @@ delete its refs.
 7. A job ID that has a record is finished. If its refs are still there, the
    queue only deletes them again.
 
+### Candidates and the job run
+
+Complete test-only requests start as jobs in job-ID order, one per free VM of
+the provider; the others wait for a later poll.
+
+**The candidate.** For each repo of the job, the queue fetches `main` into the
+repo's bare clone. If `main` is an ancestor of the requested commit, the
+candidate is that commit, and landing it is a fast forward. Otherwise the queue
+makes a merge commit without a worktree: `git merge-tree --write-tree` gives
+the tree (git 2.38 or later), and `git commit-tree` makes a commit whose
+parents are `main` and the requested commit, as `ci-cd queue
+<queue@ci-cd.invalid>`. The queue keeps the candidate as
+`refs/candidates/<job-id>` in the bare clone. A merge conflict ends the job with
+verdict `fail` and `error` naming the repo and the files, and no VM starts. If
+git fails, for example when the fetch fails, the job keeps its refs, and the
+next poll tries again.
+
+**Reuse.** The reuse key is the job image plus the sorted list of (repo,
+candidate tree). If a record in `records_dir` has verdict `pass` and the same
+key, the job starts no VM: its record copies the earlier record's `gate.json`s
+and names the oldest such job in `reused_from`.
+
+**The run.** One VM runs the whole job:
+
+1. The queue asks the provider for a VM of `job.size`.
+2. For each repo, it streams `git bundle create - refs/candidates/<job-id> main`
+   into `cat > /work/<repo>.bundle` on the VM, then runs
+   `git clone -q /work/<repo>.bundle /work/<repo> && git -C /work/<repo> checkout -q <candidate>`.
+   The bundle carries `main`'s whole history, which the gate's base lookup
+   needs, and the VM needs no access to the forge. All the candidates sit side
+   by side under `/work`, so one repo's tests can reach another repo of the set
+   by a relative path. The machine image provides `/work`.
+3. For each repo, in `repos` order, it runs the gate in the job image; the
+   output goes to `<artifacts_dir>/<job-id>/<repo>.log`:
+
+   ```sh
+   docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/<repo> -e CI_ARTIFACTS_DIR=/artifacts/<repo> <job.image> ci gate --mode full
+   ```
+
+4. It collects `/artifacts` into `<artifacts_dir>/<job-id>`, and destroys the
+   VM. Each repo's `gate.json` is then at
+   `<artifacts_dir>/<job-id>/<repo>/gate/gate.json`.
+
+A job that runs past `job.timeout_minutes` loses its VM and gets verdict
+`error`. So does a job whose VM the provider cannot make, or whose bundle or
+clone fails on the VM.
+
 ### The record
 
 The queue writes one record per job, `<records_dir>/<job-id>.json`, checked by
@@ -1316,9 +1366,14 @@ record. Every property is always present, `null` when it does not apply:
 }
 ```
 
-- `verdict` is `pass`, `fail`, `error` or `rejected`. A rejected record has
-  `error` set to the reason, and lists the repos where the queue saw the
-  request, with only `requested` set.
+- `verdict` is `pass` when every repo's `gate.json` says `pass`. It is `fail`
+  when one says `fail`, or on a merge conflict. It is `error` when the run could
+  not finish: a provider error, a timeout, or a `gate.json` that is missing or
+  fails [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json), even
+  when another repo's gate failed. It is `rejected` for an invalid request.
+- `error` says why the job did not pass when no gate says why: the conflict,
+  the run error or the reason of a rejection. A rejected record lists the repos
+  where the queue saw the request, with only `requested` set.
 - `gate` is the repo's whole `gate.json` (see
   [Reports and the gate result](#reports-and-the-gate-result)).
 - `landing` is `null` for a test-only job.
@@ -1371,7 +1426,8 @@ describes its operations:
   resolves once SSH answers.
 - `run(vm, command, { stdin, onOutput })` runs a shell command on the VM,
   streams its output to `onOutput`, and resolves to its exit code.
-- `collect(vm, remotePath, localDir)` copies a directory off the VM.
+- `collect(vm, remotePath, localDir)` copies a directory off the VM: each file
+  under `remotePath` lands under `localDir` at the same relative path.
 - `destroy(vm)` deletes the VM.
 - `list()` returns every VM that the provider tagged.
 - `maxVms` is the limit on concurrent VMs, from the provider's settings.
