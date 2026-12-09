@@ -1,0 +1,45 @@
+{
+  "schema": "ci-cd-queue-record/v1",
+  "job": "01JF0000000000000000000001",
+  "kind": "test-only",
+  "verdict": "pass",
+  "error": null,
+  "started": "2026-12-08T09:00:00.000Z",
+  "finished": "2026-12-08T09:06:00.000Z",
+  "image": "registry.example.invalid/ci-job@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "reused_from": null,
+  "repos": [
+    {
+      "name": "ci-cd",
+      "requested": "1111111111111111111111111111111111111111",
+      "base": "2222222222222222222222222222222222222222",
+      "candidate": "3333333333333333333333333333333333333333",
+      "tree": "4444444444444444444444444444444444444444",
+      "gate": {
+        "schema": "ci-cd-gate/v1",
+        "mode": "full",
+        "commit": "3333333333333333333333333333333333333333",
+        "started": "2026-12-08T09:01:00.000Z",
+        "finished": "2026-12-08T09:05:10.000Z",
+        "verdict": "pass",
+        "over_budget": null,
+        "stages": [
+          {
+            "name": "unit",
+            "status": "pass",
+            "reason": null,
+            "seconds": 41.2,
+            "exit_code": 0,
+            "reran": false
+          }
+        ],
+        "flakes": [],
+        "quarantined": [],
+        "coverage": null,
+        "vulns": null
+      }
+    }
+  ],
+  "landing": null,
+  "artifacts": "/var/lib/ci-queue/artifacts/01JF0000000000000000000001"
+}

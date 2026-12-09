@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+
+import {
+  gateVerdict,
+  publishPending,
+  readGate,
+  rejectedRecord,
+  writeJsonAtomic,
+  writeRecord,
+} from '../../lib/queue/records.mjs';
+import { JOB_ID, validateQueueRecord, validateQueueRequest } from '../../lib/schemas.mjs';
+import { createRemotes } from './helpers.mjs';
+
+// Design §3's example record, with values for its placeholders.
+const EXAMPLE = JSON.parse(await readFile(new URL('./fixtures/record.json', import.meta.url), 'utf8'));
+
+let setup;
+before(async () => {
+  setup = await createRemotes([]);
+});
+after(() => setup.cleanup());
+
+test("Design §3's example record matches the record schema", async () => {
+  assert.deepEqual(await validateQueueRecord(EXAMPLE), []);
+});
+
+test('a record that leaves out a property fails and names it', async () => {
+  const repo = Object.keys(EXAMPLE.repos[0]).map((key) => ['repos', 0, key]);
+  for (const path of [...Object.keys(EXAMPLE).map((key) => [key]), ...repo]) {
+    const record = structuredClone(EXAMPLE);
+    const parent = path.slice(0, -1).reduce((object, key) => object[key], record);
+    delete parent[path.at(-1)];
+    const name = path
+      .map((key) => (typeof key === 'number' ? `[${key}]` : key))
+      .join('.')
+      .replace('.[', '[');
+    assert.match(
+      (await validateQueueRecord(record)).join('\n'),
+      new RegExp(`^${RegExp.escape(name)}: is required`, 'm'),
+    );
+  }
+});
+
+test('a record whose gate.json fails the gate schema fails', async () => {
+  const record = structuredClone(EXAMPLE);
+  delete record.repos[0].gate.stages;
+  assert.match((await validateQueueRecord(record)).join('\n'), /^repos\[0\]\.gate\.stages: is required/m);
+});
+
+// Each kind of gate.json the gate can leave: how to make it, and the error it gives (null: it passes).
+const GATE_FILES = {
+  missing: { make: async () => {}, error: /^alpha: the gate wrote no gate\.json$/ },
+  'a directory': { make: (path) => mkdir(path), error: /^alpha: could not read gate\.json: EISDIR/ },
+  'not JSON': { make: (path) => writeFile(path, '{'), error: /^alpha: gate\.json is not JSON: / },
+  'not a gate result': {
+    make: (path) => writeFile(path, '{"schema":"ci-cd-gate/v1"}'),
+    error: /^alpha: gate\.json is not a gate result: /,
+  },
+  valid: { make: (path) => writeFile(path, JSON.stringify(EXAMPLE.repos[0].gate)), error: null },
+};
+
+for (const [kind, { make, error }] of Object.entries(GATE_FILES)) {
+  test(`a gate.json that is ${kind} gives the job's verdict ${error ? 'error' : 'pass'}, and readGate does not throw`, async () => {
+    const dir = join(setup.dir, 'gates', kind.replaceAll(' ', '-'));
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, 'gate.json');
+    await make(path);
+    const result = await readGate('alpha', path);
+    const verdict = gateVerdict([result]);
+    if (error) {
+      assert.equal(verdict.verdict, 'error');
+      assert.match(verdict.error, error);
+    } else assert.deepEqual(verdict, { verdict: 'pass', error: null });
+  });
+}
+
+test('a rejected record matches the record schema', async () => {
+  const record = rejectedRecord({
+    job: EXAMPLE.job,
+    kind: null,
+    error: 'the reason',
+    started: new Date(0),
+    finished: new Date(1),
+    repos: [{ name: 'ci-cd', requested: null }],
+  });
+  assert.deepEqual(await validateQueueRecord(record), []);
+  assert.equal(record.verdict, 'rejected');
+});
+
+test('a job ID is a ULID in its canonical form', () => {
+  assert.ok(JOB_ID.test('01JF0000000000000000000001'));
+  for (const id of [
+    '01jf0000000000000000000001',
+    '01JF000000000000000000000',
+    '01JF00000000000000000000IL',
+    '81JF0000000000000000000001',
+    'x/01JF0000000000000000000001',
+  ]) {
+    assert.ok(!JOB_ID.test(id), id);
+  }
+});
+
+test('the request schema takes a kind and a list of repos, and nothing else', async () => {
+  assert.deepEqual(await validateQueueRequest({ kind: 'landing', repos: ['a', 'b'] }), []);
+  assert.match(
+    (await validateQueueRequest({ kind: 'merge', repos: ['a'] })).join('\n'),
+    /^kind: must be one of test-only, landing/m,
+  );
+  assert.match(
+    (await validateQueueRequest({ kind: 'landing', repos: [] })).join('\n'),
+    /^repos: must NOT have fewer than 1 items/m,
+  );
+  assert.match(
+    (await validateQueueRequest({ kind: 'landing', repos: ['a', 'a'] })).join('\n'),
+    /^repos: must NOT have duplicate items/m,
+  );
+  assert.match((await validateQueueRequest({ kind: 'landing' })).join('\n'), /^repos: is required/m);
+  assert.match(
+    (await validateQueueRequest({ kind: 'landing', repos: ['a'], why: 1 })).join('\n'),
+    /^why: is not allowed here/m,
+  );
+});
+
+test('the atomic write leaves the file and no temporary file', async () => {
+  const path = join(setup.dir, 'atomic', 'value.json');
+  await writeJsonAtomic(path, { a: 1 });
+  await writeJsonAtomic(path, { a: 2 });
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { a: 2 });
+  assert.deepEqual(await readdir(join(setup.dir, 'atomic')), ['value.json']);
+});
+
+test('a failed publish keeps the marker, and the next poll publishes the record and removes it', async () => {
+  const { config, publishDir } = setup;
+  const record = { ...EXAMPLE, job: '01JF0000000000000000000002' };
+  const lines = [];
+  const log = (line) => lines.push(line);
+  await writeFile(join(publishDir, 'fail'), '');
+  await writeRecord(config, record, { log });
+  assert.deepEqual(await readdir(config.records_dir), [`${record.job}.json`, `${record.job}.unpublished`]);
+  assert.deepEqual(JSON.parse(await readFile(join(config.records_dir, `${record.job}.json`), 'utf8')), record);
+  assert.equal(lines.length, 1);
+  assert.match(
+    lines[0],
+    new RegExp(
+      `^job ${record.job}: the publish command exited 1; the next poll runs it again:\npublish-record: told to fail$`,
+    ),
+  );
+
+  // Still failing: the marker stays.
+  await publishPending(config, { log });
+  assert.ok((await readdir(config.records_dir)).includes(`${record.job}.unpublished`));
+  assert.deepEqual(await readdir(publishDir), ['fail']);
+
+  await rm(join(publishDir, 'fail'));
+  await publishPending(config, { log });
+  assert.deepEqual(await readdir(config.records_dir), [`${record.job}.json`]);
+  assert.deepEqual(JSON.parse(await readFile(join(publishDir, `${record.job}.json`), 'utf8')), record);
+});
+
+test('a publish command that cannot start keeps the marker', async () => {
+  const config = {
+    ...setup.config,
+    records_dir: join(setup.dir, 'no-command'),
+    publish_command: [join(setup.dir, 'missing')],
+  };
+  const lines = [];
+  await writeRecord(config, { ...EXAMPLE }, { log: (line) => lines.push(line) });
+  assert.ok((await readdir(config.records_dir)).includes(`${EXAMPLE.job}.unpublished`));
+  assert.match(lines[0], /the publish command did not finish; .*\n.*missing could not start: spawn .*missing ENOENT/);
+});
+
+test('a publish command that a signal kills keeps the marker, and the log names the signal', async () => {
+  const config = {
+    ...setup.config,
+    records_dir: join(setup.dir, 'killed'),
+    publish_command: ['/bin/sh', '-c', 'kill -9 $$', 'publish'],
+  };
+  const lines = [];
+  await writeRecord(config, { ...EXAMPLE }, { log: (line) => lines.push(line) });
+  assert.ok((await readdir(config.records_dir)).includes(`${EXAMPLE.job}.unpublished`));
+  assert.deepEqual(lines, [
+    `job ${EXAMPLE.job}: the publish command did not finish; the next poll runs it again:\n/bin/sh was killed by SIGKILL`,
+  ]);
+});
+
+test('a marker without a record waits for the record', async () => {
+  const config = { ...setup.config, records_dir: join(setup.dir, 'marker-only') };
+  await mkdir(config.records_dir);
+  await writeFile(join(config.records_dir, `${EXAMPLE.job}.unpublished`), '');
+  await publishPending(config, { log: assert.fail });
+  assert.deepEqual(await readdir(config.records_dir), [`${EXAMPLE.job}.unpublished`]);
+});

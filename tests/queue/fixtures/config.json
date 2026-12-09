@@ -1,0 +1,22 @@
+{
+  "schema": "ci-cd-queue/v1",
+  "repos": {
+    "ci-cd": { "url": "https://git.example.invalid/example/ci-cd.git" },
+    "shared-config": { "url": "https://git.example.invalid/example/shared-config.git" }
+  },
+  "poll_seconds": 60,
+  "request_timeout_minutes": 30,
+  "sweep_minutes": 15,
+  "work_dir": "/var/lib/ci-queue/work",
+  "records_dir": "/var/lib/ci-queue/records",
+  "artifacts_dir": "/var/lib/ci-queue/artifacts",
+  "publish_command": ["/usr/local/bin/publish-record"],
+  "git": { "credential_helper": "/usr/local/bin/queue-credential" },
+  "push": { "attempts": 5, "backoff_seconds": 30 },
+  "job": {
+    "image": "registry.example.invalid/ci-job@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size": "gate",
+    "timeout_minutes": 60
+  },
+  "provider": { "kind": "example", "settings": "/etc/ci-queue/provider.json" }
+}

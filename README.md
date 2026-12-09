@@ -1223,6 +1223,266 @@ can provide them without the core runner knowing which system invoked it.
 - `CI_EXIT_CODE`: the exit code from the failed command. Set only after a
   failure.
 
+## Queue
+
+```sh
+bin/ci queue serve --config <path> [--once]
+```
+
+`queue serve` starts the gate queue: a service that tests each change on its
+merge result before it lands. At each poll it reads the queue requests, rejects
+the invalid ones, and runs each complete request as a job. A landing job that
+passes moves each repo's `main` to its candidate (see [Landing](#landing)).
+Without `--once` it polls every `poll_seconds` until `SIGINT` or `SIGTERM`.
+With `--once` it runs one poll, waits for the jobs it started, and exits 0. On
+`SIGINT` or `SIGTERM` it stops polling, destroys the VMs of the running jobs and
+exits 0. A job that the stop ends writes no record, so its refs stay and the
+next start runs it again.
+
+### Queue requests
+
+A queue request is one ref, `refs/queue/<job-id>`, in each repo of its set,
+with the same job ID in every repo. The job ID is a
+[ULID](https://github.com/ulid/spec) in upper case, so job IDs sort by time.
+Each ref points to an annotated tag. The tag's target is the commit to test,
+and its message is the request as JSON, the same in every repo:
+
+```json
+{ "kind": "test-only", "repos": ["ci-cd", "shared-config"] }
+```
+
+`kind` is `test-only` or `landing`, and `repos` names the repos of the set by
+their names in the queue config, in the order the job runs them.
+[`schema/ci-cd-queue-request.schema.json`](schema/ci-cd-queue-request.schema.json)
+checks the message. A client pushes its branches, then pushes the tag to each
+repo of the set:
+
+```sh
+git tag -a -m '{"kind":"test-only","repos":["ci-cd","shared-config"]}' request <commit>
+git push origin refs/tags/request:refs/queue/01JF0000000000000000000001
+```
+
+A default `git fetch` does not fetch `refs/queue/*`, and GitHub lists those
+refs as neither a branch nor a tag. To cancel a request that has not started,
+delete its refs.
+
+1. At start the queue makes a bare clone of each repo in
+   `<work_dir>/repos/<name>.git`.
+2. At each poll it runs `git ls-remote <url> 'refs/queue/*'` for each repo, and
+   fetches each new ref into the bare clone to read it.
+3. It deletes a ref whose ID is not a ULID, and writes no record for it: the ID
+   names the record file.
+4. It rejects a request when a ref is not an annotated tag, when the message is
+   not JSON or fails the schema, when `repos` names a repo that is not in the
+   config or does not name the repo the ref is in, or when two copies of the
+   request differ.
+5. It holds a request until it has seen the ref in every repo of `repos`. It
+   rejects a request that is still not complete `request_timeout_minutes` after
+   the queue first saw it, and the record names the missing repos. The queue
+   keeps that time in memory, so a restart starts the clock again.
+6. A rejection writes a record with verdict `rejected`, whose `error` names the
+   reason, publishes it and deletes the request's refs.
+7. A job ID that has a record is finished. If its refs are still there, the
+   queue only deletes them again.
+
+### Candidates and the job run
+
+Complete requests start as jobs in job-ID order, one per free VM of the
+provider; the others wait for a later poll. Only one landing job runs at a
+time: a later landing job waits for it, and test-only jobs run beside it.
+
+**The candidate.** For each repo of the job, the queue fetches `main` into the
+repo's bare clone. If `main` is an ancestor of the requested commit, the
+candidate is that commit, and landing it is a fast forward. Otherwise the queue
+makes a merge commit without a worktree: `git merge-tree --write-tree` gives
+the tree (git 2.38 or later), and `git commit-tree` makes a commit whose
+parents are `main` and the requested commit, as `ci-cd queue
+<queue@ci-cd.invalid>`. The queue keeps the candidate as
+`refs/candidates/<job-id>` in the bare clone. A merge conflict ends the job with
+verdict `fail` and `error` naming the repo and the files, and no VM starts. If
+git fails, for example when the fetch fails, the job keeps its refs, and the
+next poll tries again.
+
+**Reuse.** The reuse key is the job image plus the sorted list of (repo,
+candidate tree). If a record in `records_dir` has verdict `pass` and the same
+key, the job starts no VM: its record copies the earlier record's `gate.json`s
+and names the oldest such job in `reused_from`.
+
+**The run.** One VM runs the whole job:
+
+1. The queue asks the provider for a VM of `job.size`.
+2. For each repo, it streams `git bundle create - refs/candidates/<job-id> main`
+   into `cat > /work/<repo>.bundle` on the VM, then runs
+   `git clone -q /work/<repo>.bundle /work/<repo> && git -C /work/<repo> checkout -q <candidate>`.
+   The bundle carries `main`'s whole history, which the gate's base lookup
+   needs, and the VM needs no access to the forge. All the candidates sit side
+   by side under `/work`, so one repo's tests can reach another repo of the set
+   by a relative path. The machine image provides `/work`.
+3. For each repo, in `repos` order, it runs the gate in the job image; the
+   output goes to `<artifacts_dir>/<job-id>/<repo>.log`:
+
+   ```sh
+   docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/<repo> -e CI_ARTIFACTS_DIR=/artifacts/<repo> <job.image> ci gate --mode full
+   ```
+
+4. It collects `/artifacts` into `<artifacts_dir>/<job-id>`, and destroys the
+   VM. Each repo's `gate.json` is then at
+   `<artifacts_dir>/<job-id>/<repo>/gate/gate.json`.
+
+A job that runs past `job.timeout_minutes` loses its VM and gets verdict
+`error`. The limit runs from the job's wait for a free VM slot, so a job that
+gets no VM within it also gets verdict `error`. So does a job whose VM the
+provider cannot make, or whose bundle or clone fails on the VM.
+
+### The record
+
+The queue writes one record per job, `<records_dir>/<job-id>.json`, checked by
+[`schema/ci-cd-queue-record.schema.json`](schema/ci-cd-queue-record.schema.json).
+It writes the record once, when the job ends, to a temporary file that it then
+renames, so a reader never sees half a record. The queue never deletes a
+record. Every property is always present, `null` when it does not apply:
+
+```json
+{
+  "schema": "ci-cd-queue-record/v1",
+  "job": "<ulid>",
+  "kind": "test-only",
+  "verdict": "pass",
+  "error": null,
+  "started": "2026-12-08T09:00:00.000Z",
+  "finished": "2026-12-08T09:06:00.000Z",
+  "image": "registry.example/ci-job@sha256:<64 hex>",
+  "reused_from": null,
+  "repos": [
+    {
+      "name": "ci-cd",
+      "requested": "<40 hex>",
+      "base": "<40 hex>",
+      "candidate": "<40 hex>",
+      "tree": "<40 hex>",
+      "gate": {}
+    }
+  ],
+  "landing": null,
+  "artifacts": "<artifacts_dir>/<job-id>"
+}
+```
+
+- `verdict` is `pass` when every repo's `gate.json` says `pass`. It is `fail`
+  when one says `fail`, or on a merge conflict. It is `error` when the run could
+  not finish: a provider error, a timeout, or a `gate.json` that is missing or
+  fails [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json), even
+  when another repo's gate failed. It is `rejected` for an invalid request.
+- `error` says why the job did not pass when no gate says why: the conflict,
+  the run error or the reason of a rejection. A rejected record lists the repos
+  where the queue saw the request, with only `requested` set.
+- `gate` is the repo's whole `gate.json` (see
+  [Reports and the gate result](#reports-and-the-gate-result)).
+- `landing` is `null` for a test-only job and for a landing job that did not
+  pass. For a landing job that passed, it is
+  `{ "state": "landed" | "stopped", "steps": [...] }`, with the steps of the
+  landing journal (see [Landing](#landing)).
+
+### Landing
+
+A landing job that passes, or that reuses a passing record, lands its
+candidates. A landing that ends gets the job's record; then the queue deletes
+the job's refs.
+
+1. Before the first push, the queue writes the landing journal,
+   `<work_dir>/journal/<job-id>.json`: the job's record so far, and one step per
+   repo in `repos` order, `{ "repo", "old_main", "new", "state": "pending" }`.
+   `old_main` is the `main` the job tested, and `new` is the candidate. The
+   queue rewrites the journal after each step, to a temporary file that it then
+   renames.
+2. For each pending step, the queue checks with `git ls-remote` whether the
+   remote `main` already is `new`; if it is, the step is `pushed`. Otherwise it
+   runs:
+
+   ```sh
+   git push --porcelain --force-with-lease=refs/heads/main:<old_main> <url> <new>:refs/heads/main
+   ```
+
+3. A refused lease is a porcelain `!` line for `refs/heads/main` whose summary
+   says `stale info`: `main` moved since the job tested it. Any other failure is
+   transient, for example a network error or a remote hook that refuses the
+   push. The queue tries a transient failure again, up to `push.attempts` times,
+   `push.backoff_seconds` apart. If every attempt fails, the journal stays as it
+   is, and the next poll goes on from it.
+4. If a lease is refused before any step is pushed, nothing landed: the queue
+   removes the journal, and the next poll tests the job again on the new
+   `main`. The job keeps its place in the queue.
+5. If a lease is refused after a step is pushed, the landing has **stopped**.
+   The record's `landing.state` is `stopped`. The queue publishes the record,
+   keeps the journal and the job's refs, and lands no other job until someone
+   removes the journal. It logs the journal's path at each poll.
+6. When every step is pushed, the record's `landing.state` is `landed`, and the
+   queue removes the journal.
+
+At each poll, and so at each start, the queue reads every journal before it
+starts any new landing, and goes on from the first pending step of a landing
+that has not ended.
+
+### Publishing
+
+Before it writes a record, the queue writes an empty marker file,
+`<records_dir>/<job-id>.unpublished`, so a queue that stops in between still
+publishes the record. Then it runs `publish_command` with the record's path
+added as the last argument. The queue knows nothing about what
+the command does. On exit 0 it removes the marker. At each poll it runs the
+command again for every marker, until the command exits 0, so the command must
+give the same result when it runs twice on the same record. After the record is
+written, the queue deletes the job's refs; if a delete fails, the next poll
+tries again.
+
+### The queue config
+
+The config is a JSON file, checked against
+[`schema/ci-cd-queue.schema.json`](schema/ci-cd-queue.schema.json). Every key is
+required, and no key has a default. If a key is missing or wrong, the queue
+stops at start and prints one line per error, with the key's path.
+
+| Key                       | What it sets                                                                                                                                                                                                   |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`                  | `ci-cd-queue/v1`.                                                                                                                                                                                              |
+| `repos`                   | The repos the queue serves, by name: `{ "<name>": { "url": "<git URL>" } }`. The name names the repo's bare clone and its directory on the VM.                                                                 |
+| `poll_seconds`            | The time between two polls.                                                                                                                                                                                    |
+| `request_timeout_minutes` | How long the queue holds a request that it has not seen in every repo of its set.                                                                                                                              |
+| `sweep_minutes`           | The time between two leaked-VM sweeps. The queue also sweeps at start.                                                                                                                                         |
+| `work_dir`                | The queue's bare clones and landing journals.                                                                                                                                                                  |
+| `records_dir`             | The queue's records, one file per job.                                                                                                                                                                         |
+| `artifacts_dir`           | The logs and reports that each job collects off its VM.                                                                                                                                                        |
+| `publish_command`         | The command that publishes a record, as an argument list. The queue adds the record's path as the last argument.                                                                                               |
+| `git.credential_helper`   | git's `credential.helper`. Every git command that reaches a remote runs with `-c credential.helper= -c credential.helper=<value>`: the empty value clears any inherited helper. The queue holds no credential. |
+| `push.attempts`           | How many times the queue tries a push that fails for a transient reason.                                                                                                                                       |
+| `push.backoff_seconds`    | The time between two attempts of a push.                                                                                                                                                                       |
+| `job.image`               | The OCI job image, pinned by digest (`<name>@sha256:<64 hex>`), so the record names the exact image.                                                                                                           |
+| `job.size`                | The VM size that the queue asks the provider for. The provider's settings define the sizes.                                                                                                                    |
+| `job.timeout_minutes`     | How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.                                                                                                    |
+| `provider.kind`           | The VM provider. No kind is built in yet: the queue stops at start on any kind, and names the known kinds.                                                                                                     |
+| `provider.settings`       | The path of the provider's settings file, which the provider reads and checks.                                                                                                                                 |
+
+### The provider seam
+
+A VM provider makes the VMs that run the jobs. `lib/queue/provider.mjs`
+describes its operations:
+
+- `create(size)` makes a VM of `size` from the provider's machine image, and
+  resolves once SSH answers.
+- `run(vm, command, { stdin, onOutput })` runs a shell command on the VM,
+  streams its output to `onOutput`, and resolves to its exit code.
+- `collect(vm, remotePath, localDir)` copies a directory off the VM: each file
+  under `remotePath` lands under `localDir` at the same relative path.
+- `destroy(vm)` deletes the VM.
+- `list()` returns every VM that the provider tagged.
+- `maxVms` is the limit on concurrent VMs, from the provider's settings.
+
+`lib/queue/providers.mjs` maps each `provider.kind` to the module that
+implements it. The queue never holds more than `maxVms` VMs: a job that needs
+one more waits until a VM is destroyed. The queue records which job owns each
+VM. At start, and every `sweep_minutes`, it destroys each VM from `list()` that
+no job owns.
+
 ## Relationship To `bl`
 
 `bl` coordinates backlog stories, repo scope, worktrees, review, and cleanup.

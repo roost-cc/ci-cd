@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-queue.schema.json",
+  "title": "ci-cd-queue/v1: the config of bin/ci queue serve, the gate queue.",
+  "description": "the queue's config sets every key; no key has a default",
+  "type": "object",
+  "required": [
+    "schema",
+    "repos",
+    "poll_seconds",
+    "request_timeout_minutes",
+    "sweep_minutes",
+    "work_dir",
+    "records_dir",
+    "artifacts_dir",
+    "publish_command",
+    "git",
+    "push",
+    "job",
+    "provider"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "timer_seconds": {
+      "description": "a time that a Node.js timer waits: at most 2147483647 ms, so at most 2147483 seconds",
+      "type": "integer",
+      "maximum": 2147483
+    },
+    "timer_minutes": {
+      "description": "a time that a Node.js timer waits: at most 2147483647 ms, so at most 35791 minutes",
+      "type": "integer",
+      "maximum": 35791
+    }
+  },
+  "properties": {
+    "schema": { "const": "ci-cd-queue/v1" },
+    "repos": {
+      "title": "The repos the queue serves, by name. The name names the repo's bare clone and its directory on the VM.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "description": "a repo name is a directory name: letters, digits, '.', '_' and '-', not starting with '.' or '-'",
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$"
+      },
+      "additionalProperties": {
+        "description": "a repo names its git URL",
+        "type": "object",
+        "required": ["url"],
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "The URL that git fetches from and pushes to.",
+            "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+          }
+        }
+      }
+    },
+    "poll_seconds": {
+      "title": "The time between two polls.",
+      "$ref": "#/$defs/timer_seconds",
+      "type": "integer",
+      "minimum": 1
+    },
+    "request_timeout_minutes": {
+      "title": "How long the queue holds a request that it has not seen in every repo of its set.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "sweep_minutes": {
+      "title": "The time between two leaked-VM sweeps. The queue also sweeps at start.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "work_dir": {
+      "title": "The queue's bare clones and landing journals.",
+      "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+    },
+    "records_dir": {
+      "title": "The queue's records, one file per job. The queue never deletes one.",
+      "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+    },
+    "artifacts_dir": {
+      "title": "The logs and reports that each job collects off its VM.",
+      "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+    },
+    "publish_command": {
+      "title": "The command that publishes a record. The queue adds the record's path as the last argument.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text" }
+    },
+    "git": {
+      "description": "git sets the credential helper of every git command that reaches a remote",
+      "type": "object",
+      "required": ["credential_helper"],
+      "additionalProperties": false,
+      "properties": {
+        "credential_helper": {
+          "title": "git's credential.helper value. The queue clears any inherited helper first.",
+          "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+        }
+      }
+    },
+    "push": {
+      "description": "push sets how the queue tries a push to main again",
+      "type": "object",
+      "required": ["attempts", "backoff_seconds"],
+      "additionalProperties": false,
+      "properties": {
+        "attempts": {
+          "title": "How many times the queue tries a push that fails for a transient reason.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "backoff_seconds": {
+          "title": "The time between two attempts of a push.",
+          "$ref": "#/$defs/timer_seconds",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "job": {
+      "description": "job sets the image, the VM size and the time limit of every job",
+      "type": "object",
+      "required": ["image", "size", "timeout_minutes"],
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "title": "The OCI job image, pinned by digest, so the record names the exact image.",
+          "type": "string",
+          "pattern": "^\\S+@sha256:[0-9a-f]{64}$"
+        },
+        "size": {
+          "title": "The VM size that the queue asks the provider for. The provider's settings define the sizes.",
+          "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+        },
+        "timeout_minutes": {
+          "title": "How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.",
+          "$ref": "#/$defs/timer_minutes",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "provider": {
+      "description": "provider names the kind of VM provider and its settings file",
+      "type": "object",
+      "required": ["kind", "settings"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "title": "The provider that makes the VMs.",
+          "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+        },
+        "settings": {
+          "title": "The path of the provider's settings file, which the provider reads and checks.",
+          "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+        }
+      }
+    }
+  }
+}
