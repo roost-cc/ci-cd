@@ -27,7 +27,7 @@
     },
     "commit": {
       "title": "The commit the gate ran for; null when git cannot name it.",
-      "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }]
+      "anyOf": [{ "$ref": "#/$defs/sha" }, { "type": "null" }]
     },
     "started": { "$ref": "#/$defs/time" },
     "finished": { "$ref": "#/$defs/time" },
@@ -61,6 +61,11 @@
     }
   },
   "$defs": {
+    "sha": {
+      "title": "A commit or tree name: 40 lower-case hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
     "time": {
       "title": "A UTC time as JavaScript's toISOString writes it.",
       "type": "string",

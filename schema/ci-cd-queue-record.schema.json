@@ -41,7 +41,10 @@
     "finished": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/time" },
     "image": {
       "title": "The job image the gates ran in; null when no gate ran.",
-      "anyOf": [{ "type": "string", "pattern": "^\\S+@sha256:[0-9a-f]{64}$" }, { "type": "null" }]
+      "anyOf": [
+        { "$ref": "https://example.invalid/ci-cd-queue.schema.json#/properties/job/properties/image" },
+        { "type": "null" }
+      ]
     },
     "reused_from": {
       "title": "The earlier job whose passing record this job reuses; null when the job ran its own gates.",
@@ -68,7 +71,7 @@
       "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
     },
     "sha": {
-      "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }]
+      "anyOf": [{ "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" }, { "type": "null" }]
     },
     "repo": {
       "description": "a repo entry holds name, requested, base, candidate, tree and gate",
@@ -107,8 +110,8 @@
             "additionalProperties": false,
             "properties": {
               "repo": { "type": "string", "minLength": 1 },
-              "old_main": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-              "new": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "old_main": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" },
+              "new": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" },
               "state": { "enum": ["pending", "pushed"] }
             }
           }
