@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
+import { runJob } from '../../lib/queue/job.mjs';
+import { createVmPool } from '../../lib/queue/provider.mjs';
 import { clonePath } from '../../lib/queue/requests.mjs';
 import { validateQueueRecord } from '../../lib/schemas.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
@@ -181,6 +184,80 @@ test('a job that runs past job.timeout_minutes loses its VM and gets verdict err
   assert.equal(provider.vms.size, 0);
   assert.deepEqual(setup.queueRefs('alpha'), []);
 });
+
+/**
+ * Runs a prepared one-repo job with runJob on a real VM pool and `provider`,
+ * with a git whose bundle is empty; resolves to the record, or null.
+ */
+function runPrepared(provider, { stopping = new AbortController().signal, timeout = 60 } = {}) {
+  const config = { ...setup.config, job: { ...setup.config.job, timeout_minutes: timeout } };
+  const candidate = { name: 'alpha', requested: 'a', base: 'a', candidate: 'a', tree: 'a' };
+  const git = { stream: () => ({ stdout: Readable.from([]), result: Promise.resolve({ ok: true }) }) };
+  return runJob({
+    config,
+    git,
+    pool: createVmPool(provider, { log: () => {} }),
+    provider,
+    prepared: { job: { id: jobId(1), kind: 'test-only' }, started: new Date(), candidates: [candidate] },
+    stopping,
+    log: () => {},
+  });
+}
+
+// Waits until the provider holds no VM.
+async function noVms(provider) {
+  while (provider.vms.size > 0) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+test('a VM create that runs past job.timeout_minutes gives verdict error, and its VM is destroyed when it ends', async () => {
+  const provider = createFakeProvider();
+  const release = provider.holdCreates();
+  // 30 ms.
+  const timeout = 0.0005;
+  const value = await runPrepared(provider, { timeout });
+  assert.equal(value.verdict, 'error');
+  assert.equal(value.error, `the job ran past job.timeout_minutes (${timeout})`);
+  release();
+  await noVms(provider);
+});
+
+// Each point of a job's life where a stop can arrive. `arm(provider, stop)` makes the stop happen there.
+const STOPS = {
+  'during the VM create': (provider, stop) => {
+    const release = provider.holdCreates();
+    const create = provider.create;
+    provider.create = async (size) => {
+      const made = create(size);
+      stop();
+      release();
+      return made;
+    };
+  },
+  'during the gate run': (provider, stop) => {
+    const run = provider.run;
+    provider.run = async (vm, command, options) => {
+      if (command.startsWith('docker run')) stop();
+      return run(vm, command, options);
+    };
+  },
+  'during the release of the VM': (provider, stop) => {
+    const destroy = provider.destroy;
+    provider.destroy = async (vm) => {
+      stop();
+      return destroy(vm);
+    };
+  },
+};
+
+for (const [when, arm] of Object.entries(STOPS)) {
+  test(`a stop ${when} ends the job with no record, and no VM`, async () => {
+    const provider = createFakeProvider();
+    const stopping = new AbortController();
+    arm(provider, () => stopping.abort());
+    assert.equal(await runPrepared(provider, { stopping: stopping.signal }), null);
+    await noVms(provider);
+  });
+}
 
 test('a provider that cannot make a VM gives verdict error', async () => {
   const id = jobId(1);
