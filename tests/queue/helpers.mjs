@@ -1,7 +1,7 @@
 // Local git remotes for the queue's tests: bare repos in a temporary directory,
 // reached by file:// URLs, and a client that pushes queue requests to them.
 import { execFileSync } from 'node:child_process';
-import { rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -89,6 +89,40 @@ export async function createRemotes(names) {
       commitFiles(other, files, 'another change');
       git(['push', '-q', 'origin', 'main'], other);
       return git(['rev-parse', 'HEAD'], other);
+    },
+    /**
+     * Puts a pre-receive hook in the remote `name`. For each push that updates
+     * main, the hook adds an entry to its log: the text of the file `show`
+     * then, or an empty entry when `show` is null or the file is gone. It
+     * refuses the first `refuse` of those pushes.
+     * @returns {() => string[]} reads the log's entries, one per push to main
+     */
+    hookMain(name, { refuse = 0, show = null } = {}) {
+      const hooks = join(remotePath(dir, name), 'hooks');
+      const log = join(hooks, 'main-pushes.log');
+      const count = join(hooks, 'refuse');
+      writeFileSync(log, '');
+      writeFileSync(count, `${refuse}\n`);
+      const entry = show ? `cat '${show}' 2>/dev/null; ` : '';
+      writeFileSync(
+        join(hooks, 'pre-receive'),
+        [
+          '#!/bin/sh',
+          'while read old new ref; do',
+          '  [ "$ref" = refs/heads/main ] || continue',
+          `  { ${entry}printf '\\036'; } >> '${log}'`,
+          `  left=$(cat '${count}')`,
+          '  if [ "$left" -gt 0 ]; then',
+          `    echo $((left - 1)) > '${count}'`,
+          '    echo "the test hook refuses this push" >&2',
+          '    exit 1',
+          '  fi',
+          'done',
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      return () => readFileSync(log, 'utf8').split('\x1e').slice(0, -1);
     },
     /** The job IDs of the remote's refs/queue/* refs. */
     queueRefs(name) {

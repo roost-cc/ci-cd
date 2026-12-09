@@ -1231,8 +1231,8 @@ bin/ci queue serve --config <path> [--once]
 
 `queue serve` starts the gate queue: a service that tests each change on its
 merge result before it lands. At each poll it reads the queue requests, rejects
-the invalid ones, and runs each complete test-only request as a job; it does
-not land a landing request yet.
+the invalid ones, and runs each complete request as a job. A landing job that
+passes moves each repo's `main` to its candidate (see [Landing](#landing)).
 Without `--once` it polls every `poll_seconds` until `SIGINT` or `SIGTERM`.
 With `--once` it runs one poll, waits for the jobs it started, and exits 0. On
 `SIGINT` or `SIGTERM` it stops polling, destroys the VMs of the running jobs and
@@ -1287,8 +1287,9 @@ delete its refs.
 
 ### Candidates and the job run
 
-Complete test-only requests start as jobs in job-ID order, one per free VM of
-the provider; the others wait for a later poll.
+Complete requests start as jobs in job-ID order, one per free VM of the
+provider; the others wait for a later poll. Only one landing job runs at a
+time: a later landing job waits for it, and test-only jobs run beside it.
 
 **The candidate.** For each repo of the job, the queue fetches `main` into the
 repo's bare clone. If `main` is an ancestor of the requested commit, the
@@ -1376,7 +1377,50 @@ record. Every property is always present, `null` when it does not apply:
   where the queue saw the request, with only `requested` set.
 - `gate` is the repo's whole `gate.json` (see
   [Reports and the gate result](#reports-and-the-gate-result)).
-- `landing` is `null` for a test-only job.
+- `landing` is `null` for a test-only job and for a landing job that did not
+  pass. For a landing job that passed, it is
+  `{ "state": "landed" | "stopped", "steps": [...] }`, with the steps of the
+  landing journal (see [Landing](#landing)).
+
+### Landing
+
+A landing job that passes, or that reuses a passing record, lands its
+candidates. A landing that ends gets the job's record; then the queue deletes
+the job's refs.
+
+1. Before the first push, the queue writes the landing journal,
+   `<work_dir>/journal/<job-id>.json`: the job's record so far, and one step per
+   repo in `repos` order, `{ "repo", "old_main", "new", "state": "pending" }`.
+   `old_main` is the `main` the job tested, and `new` is the candidate. The
+   queue rewrites the journal after each step, to a temporary file that it then
+   renames.
+2. For each pending step, the queue checks with `git ls-remote` whether the
+   remote `main` already is `new`; if it is, the step is `pushed`. Otherwise it
+   runs:
+
+   ```sh
+   git push --porcelain --force-with-lease=refs/heads/main:<old_main> <url> <new>:refs/heads/main
+   ```
+
+3. A refused lease is a porcelain `!` line for `refs/heads/main` whose summary
+   says `stale info`: `main` moved since the job tested it. Any other failure is
+   transient, for example a network error or a remote hook that refuses the
+   push. The queue tries a transient failure again, up to `push.attempts` times,
+   `push.backoff_seconds` apart. If every attempt fails, the journal stays as it
+   is, and the next poll goes on from it.
+4. If a lease is refused before any step is pushed, nothing landed: the queue
+   removes the journal, and the next poll tests the job again on the new
+   `main`. The job keeps its place in the queue.
+5. If a lease is refused after a step is pushed, the landing has **stopped**.
+   The record's `landing.state` is `stopped`. The queue publishes the record,
+   keeps the journal and the job's refs, and lands no other job until someone
+   removes the journal. It logs the journal's path at each poll.
+6. When every step is pushed, the record's `landing.state` is `landed`, and the
+   queue removes the journal.
+
+At each poll, and so at each start, the queue reads every journal before it
+starts any new landing, and goes on from the first pending step of a landing
+that has not ended.
 
 ### Publishing
 

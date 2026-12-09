@@ -18,11 +18,12 @@ const GATE_RUN = /^docker run .* -w \/work\/(\S+) -e CI_ARTIFACTS_DIR=(\S+) \S+ 
  */
 
 /**
- * @param {{ maxVms?: number, leaked?: string[], gates?: Record<string, FakeGate> }} [options]
+ * @param {{ maxVms?: number, leaked?: string[], gates?: Record<string, FakeGate>, onGate?: (repo: string) => void }} [options]
  *   `leaked`: the ids of tagged VMs that exist before the queue starts.
  *   `gates`: what each repo's gate does, by repo name; `pass` for a repo it does not name.
+ *   `onGate`: called with the repo's name each time its gate runs, for example to move a remote's main.
  */
-export function createFakeProvider({ maxVms = 2, leaked = [], gates = {} } = {}) {
+export function createFakeProvider({ maxVms = 2, leaked = [], gates = {}, onGate = () => {} } = {}) {
   /** @type {Map<string, { id: string }>} The VMs that exist now. */
   const vms = new Map(leaked.map((id) => [id, { id }]));
   /** @type {Map<string, Map<string, Buffer>>} Each VM's files, by VM id; kept after the VM is destroyed. */
@@ -77,6 +78,7 @@ export function createFakeProvider({ maxVms = 2, leaked = [], gates = {} } = {})
       const gateRun = GATE_RUN.exec(command);
       if (!gateRun) return 0;
       const [, repo, artifactsDir] = gateRun;
+      onGate(repo);
       const gate = gates[repo] ?? 'pass';
       if (gate === 'hang') return new Promise(() => {});
       onOutput?.(Buffer.from(`ci-cd: gate of ${repo}: ${gate}\n`));

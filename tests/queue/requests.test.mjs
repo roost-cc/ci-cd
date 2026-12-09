@@ -200,23 +200,24 @@ test('a ref whose delete fails is deleted again at the next poll, with no second
   assert.deepEqual(await readdir(setup.publishDir), [`${id}.json`]);
 });
 
-test('--once on two repos rejects the invalid request and hands on the complete one', async () => {
+test('--once on two repos rejects the invalid request and runs the complete one', async () => {
   const complete = jobId(2);
   const invalid = jobId(1);
-  // S-1923 lands a landing job; until then the queue only names it.
   const landing = { ...BOTH, kind: 'landing' };
   setup.pushRequest('alpha', complete, landing);
   setup.pushRequest('beta', complete, landing);
   setup.pushRequest('alpha', invalid, { kind: 'test-only' });
   const lines = await setup.pollOnce();
+  const [alpha, beta] = (await setup.record(complete)).repos.map(({ candidate }) => candidate);
   assert.deepEqual(lines, [
     `job ${invalid}: rejected: alpha: the tag's message is not a queue request: repos: is required: a queue request holds kind and repos, and nothing else`,
-    `job ${complete}: landing request complete in alpha, beta`,
+    `job ${complete}: alpha: main is now ${alpha}`,
+    `job ${complete}: beta: main is now ${beta}`,
   ]);
-  assert.deepEqual(await setup.recordFiles(), [`${invalid}.json`]);
-  assert.deepEqual(await readdir(setup.publishDir), [`${invalid}.json`]);
-  assert.deepEqual(setup.queueRefs('alpha'), [complete]);
-  assert.deepEqual(setup.queueRefs('beta'), [complete]);
+  assert.deepEqual(await setup.recordFiles(), [`${invalid}.json`, `${complete}.json`]);
+  assert.deepEqual((await readdir(setup.publishDir)).sort(), [`${invalid}.json`, `${complete}.json`]);
+  assert.deepEqual(setup.queueRefs('alpha'), []);
+  assert.deepEqual(setup.queueRefs('beta'), []);
 });
 
 test('a failed publish of a rejection is run again at the next poll', async () => {
