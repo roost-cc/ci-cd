@@ -245,9 +245,10 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses actions-test 'actions.test: version 2 declares'
   refuses top-level-vulns 'vulns: version 2 declares vulns as stages.vulns'
   refuses mixed-coverage-formats 'stages: all test stages write one coverage format'
-  # A list of report paths is not empty, holds no empty path, and keeps to one coverage format.
+  # A list of report paths is not empty, holds no empty or repeated path, and keeps to one coverage format.
   refuses test-stage-empty-junit-list 'stages.unit.reports.junit: must NOT have fewer than 1 items'
   refuses test-stage-blank-junit-item 'stages.unit.reports.junit[1]: must NOT have fewer than 1 characters'
+  refuses test-stage-repeated-coverage-item 'stages.unit.reports.coverage: must NOT have duplicate items'
   refuses test-stage-mixed-coverage-list 'stages: all test stages write one coverage format'
   # A command, a script, a skip reason or a name of spaces and line breaks is blank.
   refuses stage-blank-command 'stages.lint.commands[0]: must not be blank'
