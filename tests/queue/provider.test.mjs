@@ -131,6 +131,84 @@ test('a create that ends after the stop destroys its VM', async () => {
   assert.equal(provider.vms.size, 0);
 });
 
+// Makes the provider's destroy fail for each VM id in the returned set.
+function failDestroys(provider) {
+  const failing = new Set();
+  const destroy = provider.destroy;
+  provider.destroy = async (vm) => {
+    if (failing.has(vm.id)) throw new Error('destroy failed');
+    return destroy(vm);
+  };
+  return failing;
+}
+
+// Each way a cleanup can fail and leave a VM that no job owns. `leak` returns its id.
+const FAILED_CLEANUPS = [
+  {
+    name: 'a release whose destroy fails',
+    leaked: [],
+    async leak(pool, failing) {
+      const vm = await pool.acquire('job-a', 'gate');
+      failing.add(vm.id);
+      await assert.rejects(pool.release(vm), { message: 'destroy failed' });
+      return vm.id;
+    },
+  },
+  {
+    name: 'a sweep that cannot destroy a leaked VM',
+    leaked: ['old-1'],
+    async leak(pool, failing) {
+      failing.add('old-1');
+      await pool.sweep();
+      return 'old-1';
+    },
+  },
+];
+
+for (const cleanup of FAILED_CLEANUPS) {
+  for (const removal of ['a later sweep destroys it', 'the provider no longer lists it']) {
+    test(`after ${cleanup.name}, the VM keeps its slot until ${removal}`, async () => {
+      const provider = createFakeProvider({ maxVms: 1, leaked: cleanup.leaked });
+      const failing = failDestroys(provider);
+      const { pool } = newPool(provider);
+      const id = await cleanup.leak(pool, failing);
+      const next = pool.acquire('job-b', 'gate');
+      assert.equal(await settled(next), false);
+      // A second sweep that fails again keeps the one slot.
+      await pool.sweep();
+      assert.equal(await settled(next), false);
+      assert.deepEqual([...provider.vms.keys()], [id]);
+      if (removal === 'the provider no longer lists it') provider.vms.delete(id);
+      else failing.delete(id);
+      await pool.sweep();
+      const vm = await next;
+      assert.deepEqual([...provider.vms.keys()], [vm.id]);
+      assert.equal(provider.peak, 1);
+    });
+  }
+}
+
+test('a stop whose destroy fails, and a create that ends after the stop, leave the VM to a later sweep', async () => {
+  const provider = createFakeProvider({ maxVms: 2 });
+  const failing = failDestroys(provider);
+  const { pool, lines } = newPool(provider);
+  const vm = await pool.acquire('job-a', 'gate');
+  failing.add(vm.id);
+  const release = provider.holdCreates();
+  const acquiring = pool.acquire('job-b', 'gate');
+  await tick();
+  failing.add('vm-2');
+  await pool.stop();
+  release();
+  await assert.rejects(acquiring, { message: 'the queue is stopping' });
+  assert.deepEqual([...provider.vms.keys()], [vm.id, 'vm-2']);
+  assert.ok(lines.includes(`could not destroy VM ${vm.id}: destroy failed`));
+  assert.ok(lines.includes('could not destroy VM vm-2: destroy failed'));
+  failing.clear();
+  await pool.sweep();
+  assert.equal(provider.vms.size, 0);
+});
+
 test('an unknown provider kind fails and names the known kinds', async () => {
   await assert.rejects(loadProvider({ kind: 'cloud', settings: '/nowhere.json' }), {
     message: "unknown provider.kind 'cloud'; known kinds: (none)",
