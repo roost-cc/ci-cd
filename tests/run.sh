@@ -2755,6 +2755,18 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
   done
   unset RETRY_DROP
+  # one_item_coverage_list_total_name: each coverage report gets its own total
+  # file, also when it is the only one. Each row: reports.coverage as JSON, and
+  # the name of its total file.
+  RETRY_CASE=flaky
+  for row in '["reports/unit.lcov"] total-unit-1.json' '"reports/unit.lcov" total-unit.json'; do
+    set -- $row
+    edit_config two-runners "c.stages.unit.reports = { junit: 'reports/unit.xml', coverage: $1 }"
+    rm -f "$RETRY_MARKER"
+    v2_gate two-runners --mode full
+    assert_code 0 "a unit stage with the coverage report $1"
+    assert_file_exists "$(dirname "$RESULT")/coverage/$2"
+  done
 
   # An invalid quarantine list fails the run with the schema's message, before any stage.
   printf '{ "version": 1, "tests": [{ "id": "test/math.test.js::adds" }] }\n' >|"$STAGES_DIR/retry/ci/quarantine.json"
