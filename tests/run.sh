@@ -2771,6 +2771,40 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     done
   done
   unset RETRY_BLOCK
+  # junit_rollback_failure_reports_partial_names_and_original_error: when a
+  # first-run JUnit rename fails, every earlier report is tried for its name
+  # back, also after one of them fails. The stage fails with no rerun and
+  # reports the rename's error; a report that keeps its .first.xml name is in
+  # the log. Each row: the renames that fail (fail-rename.mjs; the first is the
+  # stage's error), the published JUnit reports, and the report the log names
+  # (- for none).
+  edit_config two-runners '
+    c.stages.unit.reports.junit = ["reports/unit.xml", "reports/browser.xml", "reports/third.xml"];
+  '
+  RETRY_CASE=three-runners
+  for row in \
+    'junit-1.first.xml junit-1.xml,junit-2.xml,junit-3.xml -' \
+    'junit-3.first.xml junit-1.xml,junit-2.xml,junit-3.xml -' \
+    'junit-3.first.xml,junit-2.xml junit-1.xml,junit-2.first.xml,junit-3.xml junit-2.first.xml' \
+    'junit-3.first.xml,junit-1.xml junit-1.first.xml,junit-2.xml,junit-3.xml junit-1.first.xml'; do
+    set -- $row
+    rm -f "$RETRY_MARKER"
+    NODE_OPTIONS="--import=$ROOT/tests/fixtures/gate-v2-retry/fail-rename.mjs" FAIL_RENAME=$1
+    export NODE_OPTIONS FAIL_RENAME
+    v2_gate two-runners --mode full
+    unset NODE_OPTIONS FAIL_RENAME
+    assert_code 1 "a unit stage whose renames to $1 fail"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.flakes.length === 0"
+    published=$(ls "$(dirname "$RESULT")/unit" | grep '^junit' | paste -sd, -)
+    test "$published" = "$2" || fail "renames to $1 failing must publish $2, got $published"
+    assert_contains "$STAGES_DIR/two-runners.out" "EACCES: injected, rename '"
+    assert_contains "$STAGES_DIR/two-runners.out" "/unit/${1%%,*}'"
+    if [ "$3" = - ]; then
+      assert_not_contains 'keeps its name' "$STAGES_DIR/two-runners.out"
+    else
+      assert_contains "$STAGES_DIR/two-runners.out" "ci-cd: stage unit: unit/$3 keeps its name: EACCES"
+    fi
+  done
   # one_item_coverage_list_total_name: each coverage report gets its own total
   # file, also when it is the only one. Each row: reports.coverage as JSON, and
   # the name of its total file.

@@ -51,6 +51,9 @@
 #                as two-runners, and the first run makes a directory
 #                unit/junit-$RETRY_BLOCK.first.xml in the gate's run directory,
 #                so that report's rename to it fails
+#   three-runners
+#                as two-runners, and a third JUnit report reports/third.xml,
+#                a copy of browser.xml
 # The node cases write node --test's shape: an absolute file attribute, or
 # $RETRY_FILE when it is set.
 set -eu
@@ -226,5 +229,10 @@ EOF
       if [ -d "$dir" ]; then mkdir -p "$dir/unit/junit-${RETRY_BLOCK:?}.first.xml"; fi
     done
     RETRY_CASE=two-runners sh "$0"
+    ;;
+  three-runners)
+    RETRY_CASE=two-runners sh "$0" || true
+    cp reports/browser.xml reports/third.xml
+    exit 1
     ;;
 esac
