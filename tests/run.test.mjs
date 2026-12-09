@@ -9,12 +9,8 @@ import assert from 'node:assert/strict';
 const script = fileURLToPath(new URL('run.sh', import.meta.url));
 
 test('tests/run.sh', () => {
-  // A pre-push hook sets these; the suite's own git repos must not find this clone through them.
-  const env = { ...process.env };
-  delete env.GIT_DIR;
-  delete env.GIT_WORK_TREE;
-  delete env.GIT_INDEX_FILE;
-  const result = spawnSync('sh', [script], { env, stdio: 'inherit' });
+  // tests/run.sh unsets the pre-push hook's git variables itself.
+  const result = spawnSync('sh', [script], { stdio: 'inherit' });
   assert.equal(result.error, undefined);
   assert.equal(result.status, 0, `tests/run.sh exited ${result.status ?? result.signal}`);
 });
