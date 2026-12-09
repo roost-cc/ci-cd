@@ -5,6 +5,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
+import { GATE_RESULT, artifactsReportsDir } from '../../lib/stages.mjs';
+
 // Design §3's example record holds a passing gate.json.
 const PASSING_GATE = JSON.parse(await readFile(new URL('./fixtures/record.json', import.meta.url), 'utf8')).repos[0]
   .gate;
@@ -82,7 +84,7 @@ export function createFakeProvider({ maxVms = 2, leaked = [], gates = {}, onGate
       const gate = gates[repo] ?? 'pass';
       if (gate === 'hang') return new Promise(() => {});
       onOutput?.(Buffer.from(`ci-cd: gate of ${repo}: ${gate}\n`));
-      const resultPath = `${artifactsDir}/gate/gate.json`;
+      const resultPath = join(artifactsReportsDir(artifactsDir), GATE_RESULT);
       if (gate === 'pass' || gate === 'fail')
         disk.set(resultPath, Buffer.from(JSON.stringify({ ...PASSING_GATE, verdict: gate })));
       if (gate === 'invalid') disk.set(resultPath, Buffer.from(JSON.stringify({ schema: 'ci-cd-gate/v1' })));
