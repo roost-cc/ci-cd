@@ -182,6 +182,46 @@ test('a landing whose push fails push.attempts times goes on from its journal at
   assert.deepEqual(setup.queueRefs('alpha'), []);
 });
 
+// Each point of a landing where a stop can arrive: the log line that triggers
+// it, and each step's state that the journal keeps.
+const LANDING_STOPS = [
+  { when: 'after the first push', line: /: alpha: main is now /, refuse: 0, kept: ['pushed', 'pending'] },
+  { when: 'after a failed attempt', line: /: alpha: attempt 1 of /, refuse: 1, kept: ['pending', 'pending'] },
+];
+
+for (const { when, line, refuse, kept } of LANDING_STOPS) {
+  test(`a stop ${when} keeps the later steps pending, and the next start lands them`, async () => {
+    const id = jobId(1);
+    setup.pushRequest('alpha', id, BOTH);
+    setup.pushRequest('beta', id, BOTH);
+    const alphaPushes = setup.hookMain('alpha', { refuse });
+    const betaPushes = setup.hookMain('beta');
+    const config = { ...setup.config, push: { attempts: 5, backoff_seconds: 60 } };
+    const queue = startQueue({
+      config,
+      provider: createFakeProvider(),
+      log: (text) => {
+        if (line.test(text)) queue.stop();
+      },
+    });
+    await queue.finished;
+    assert.equal(await setup.record(id), null);
+    assert.deepEqual(
+      (await journal(id)).steps.map(({ state }) => state),
+      kept,
+    );
+    assert.equal(betaPushes().length, 0);
+    assert.deepEqual(setup.queueRefs('beta'), [id]);
+
+    await setup.pollOnce();
+    const value = await record(id);
+    assert.equal(value.landing.state, 'landed');
+    assert.equal(main('beta'), value.repos[1].candidate);
+    assert.equal(alphaPushes().length, refuse + 1);
+    assert.equal(betaPushes().length, 1);
+  });
+}
+
 test('a one-repo landing whose main moved after the test is tested again on the new main and lands', async () => {
   const id = jobId(1);
   setup.pushRequest('alpha', id, ALPHA, { files: { 'a.txt': 'a\n' } });
