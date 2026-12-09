@@ -223,6 +223,107 @@ test('a stop whose destroy fails, and a create that ends after the stop, leave t
   assert.equal(provider.vms.size, 0);
 });
 
+// Makes each destroy wait until `end()` is called, and then fail for a VM that
+// is already gone, as a real provider's destroy does. `attempts` lists the VM
+// id of each destroy.
+function holdDestroys(provider) {
+  const attempts = [];
+  let end;
+  const ended = new Promise((resolve) => {
+    end = resolve;
+  });
+  const destroy = provider.destroy;
+  provider.destroy = async (vm) => {
+    attempts.push(vm.id);
+    await ended;
+    if (!provider.vms.has(vm.id)) throw new Error(`no VM ${vm.id}`);
+    return destroy(vm);
+  };
+  return { attempts, end };
+}
+
+// Waits until `check()` holds.
+async function until(check) {
+  for (let i = 0; i < 50 && !check(); i += 1) await tick();
+  assert.ok(check());
+}
+
+// Each way the pool destroys a VM that it holds. `begin` makes the VM and
+// returns a function that starts its destroy and resolves when the destroy ends.
+const POOL_DESTROYS = [
+  {
+    name: 'a release',
+    async begin(pool) {
+      const vm = await pool.acquire('job-a', 'gate');
+      return () => pool.release(vm);
+    },
+  },
+  {
+    name: 'a stop',
+    async begin(pool) {
+      await pool.acquire('job-a', 'gate');
+      return () => pool.stop();
+    },
+  },
+  {
+    name: 'a create that ends after a stop',
+    // The sweep waits for the create, so its destroy cannot start during the list.
+    beforeListOnly: true,
+    async begin(pool, provider) {
+      const endCreate = provider.holdCreates();
+      const acquiring = pool.acquire('job-a', 'gate');
+      await tick();
+      await pool.stop();
+      return () => {
+        endCreate();
+        return acquiring.catch(() => {});
+      };
+    },
+  },
+];
+
+for (const destroy of POOL_DESTROYS) {
+  for (const when of ['before the sweep lists the VMs', 'during the list']) {
+    if (destroy.beforeListOnly && when === 'during the list') continue;
+    test(`a sweep that runs while ${destroy.name} destroys its VM (${when}) does not destroy it again, and the slot is free when the destroy ends`, async () => {
+      const provider = createFakeProvider({ maxVms: 1 });
+      const { attempts, end } = holdDestroys(provider);
+      const { pool, lines } = newPool(provider);
+      const start = await destroy.begin(pool, provider);
+      if (when === 'during the list') {
+        // The destroy starts and ends while list() runs, and list() still names the VM.
+        const list = provider.list;
+        provider.list = async () => {
+          const vms = await list();
+          const destroyed = start();
+          end();
+          await destroyed;
+          return vms;
+        };
+        await pool.sweep();
+      } else {
+        const destroyed = start();
+        await until(() => attempts.length === 1);
+        // The sweep spares the VM, so it does not wait for its destroy.
+        assert.equal(await settled(pool.sweep()), true);
+        end();
+        await destroyed;
+      }
+      assert.deepEqual(attempts, ['vm-1']);
+      assert.equal(provider.vms.size, 0);
+      assert.deepEqual(
+        lines.filter((line) => line.startsWith('could not destroy')),
+        [],
+      );
+      if (destroy.name === 'a release') {
+        const vm = await pool.acquire('job-b', 'gate');
+        assert.deepEqual([...provider.vms.keys()], [vm.id]);
+        assert.equal(provider.peak, 1);
+      }
+    });
+  }
+}
+
 test('an unknown provider kind fails and names the known kinds', async () => {
   await assert.rejects(loadProvider({ kind: 'cloud', settings: '/nowhere.json' }), {
     message: "unknown provider.kind 'cloud'; known kinds: (none)",
