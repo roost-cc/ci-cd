@@ -223,6 +223,67 @@ test('a stop whose destroy fails, and a create that ends after the stop, leave t
   assert.equal(provider.vms.size, 0);
 });
 
+// Each way a job can wait in acquire() while a sweep finds a leaked VM. `before`
+// runs before the sweep; `during` runs while the sweep destroys the leaked VM,
+// and resolves to `{ waiting }`, the waiting acquire. `creates`: the creates
+// before the leak goes.
+const ACQUIRES_DURING_A_LEAK = [
+  {
+    name: 'an acquire that starts while the sweep runs',
+    creates: 0,
+    async before() {},
+    during: async (pool) => ({ waiting: pool.acquire('job-b', 'gate') }),
+  },
+  {
+    name: 'an acquire that gets its slot from a release while the sweep runs',
+    creates: 1,
+    async before(pool) {
+      const vm = await pool.acquire('job-a', 'gate');
+      return { vm, waiting: pool.acquire('job-b', 'gate') };
+    },
+    async during(pool, { vm, waiting }) {
+      await pool.release(vm);
+      return { waiting };
+    },
+  },
+];
+
+for (const wait of ACQUIRES_DURING_A_LEAK) {
+  test(`${wait.name} waits for a slot again when the sweep leaks a VM`, async () => {
+    const provider = createFakeProvider({ maxVms: 1, leaked: ['old'] });
+    const failing = failDestroys(provider);
+    failing.add('old');
+    // The sweep's destroy of old waits until endDestroy() is called, and then fails.
+    let endDestroy;
+    const destroyEnds = new Promise((resolve) => {
+      endDestroy = resolve;
+    });
+    let destroyingOld = false;
+    const destroy = provider.destroy;
+    provider.destroy = async (vm) => {
+      if (vm.id === 'old') {
+        destroyingOld = true;
+        await destroyEnds;
+      }
+      return destroy(vm);
+    };
+    const { pool } = newPool(provider);
+    const state = await wait.before(pool);
+    const sweep = pool.sweep();
+    const { waiting } = await wait.during(pool, state);
+    await until(() => destroyingOld);
+    endDestroy();
+    await sweep;
+    assert.equal(await settled(waiting), false);
+    assert.equal(provider.calls.filter(([name]) => name === 'create').length, wait.creates);
+    // The leaked VM goes; the next sweep frees its slot for the job.
+    failing.delete('old');
+    await pool.sweep();
+    const vm = await waiting;
+    assert.deepEqual([...provider.vms.keys()], [vm.id]);
+  });
+}
+
 // Makes each destroy wait until `end()` is called, and then fail for a VM that
 // is already gone, as a real provider's destroy does. `attempts` lists the VM
 // id of each destroy.
