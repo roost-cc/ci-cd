@@ -28,14 +28,14 @@ async function reader(lines = []) {
 }
 
 /**
- * A request reader whose git fails the first command named `failing` (its
- * first argument), as a read error does: exit 128.
+ * A request reader whose git fails the first command that `fails` matches, as
+ * a read error does: exit 128.
  */
-async function failingReader(failing, lines) {
+async function failingReader(fails, lines) {
   const real = createGit({ credentialHelper: setup.config.git.credential_helper, timeoutMs: 30_000 });
   let failed = false;
   const flaky = async (args, options) => {
-    if (!failed && args[0] === failing) {
+    if (!failed && fails(args)) {
       failed = true;
       return { ok: false, code: 128, timedOut: false, stdout: '', stderr: 'fatal: I/O failure' };
     }
@@ -46,13 +46,22 @@ async function failingReader(failing, lines) {
   return requests;
 }
 
-for (const failing of ['fetch', 'rev-parse', 'cat-file', 'for-each-ref']) {
+// Each git command that reads a request's copy.
+const READS = {
+  fetch: (args) => args[0] === 'fetch',
+  'rev-parse of the ref': (args) => args[0] === 'rev-parse' && !args.at(-1).endsWith('^{commit}'),
+  'rev-parse of its commit': (args) => args[0] === 'rev-parse' && args.at(-1).endsWith('^{commit}'),
+  'cat-file': (args) => args[0] === 'cat-file',
+  'for-each-ref': (args) => args[0] === 'for-each-ref',
+};
+
+for (const [failing, fails] of Object.entries(READS)) {
   test(`a failed git ${failing} while reading a request holds it for the next poll, with no record`, async () => {
     const id = jobId(1);
     setup.pushRequest('alpha', id, BOTH);
     setup.pushRequest('beta', id, BOTH);
     const lines = [];
-    const requests = await failingReader(failing, lines);
+    const requests = await failingReader(fails, lines);
     const { requests: listed, unlisted } = await requests.list();
     assert.deepEqual(await requests.check(id, listed.get(id), unlisted), { held: true });
     assert.equal(lines.length, 1);
@@ -63,6 +72,24 @@ for (const failing of ['fetch', 'rev-parse', 'cat-file', 'for-each-ref']) {
     assert.ok('job' in (await requests.check(id, listed.get(id), unlisted)));
   });
 }
+
+test('a ref that changes between the list and the fetch is read again at the next poll', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, BOTH);
+  setup.pushRequest('beta', id, BOTH);
+  const lines = [];
+  const requests = await reader(lines);
+  const first = await requests.list();
+  // The client replaces the request after the queue listed it.
+  const replaced = setup.pushRequest('alpha', id, BOTH);
+  assert.deepEqual(await requests.check(id, first.requests.get(id), first.unlisted), { held: true });
+  assert.match(lines.join('\n'), new RegExp(`could not read the listed object of refs/queue/${id} of alpha`));
+  assert.deepEqual(await setup.recordFiles(), []);
+
+  const second = await requests.list();
+  const { job } = await requests.check(id, second.requests.get(id), second.unlisted);
+  assert.equal(job.repos.find(({ name }) => name === 'alpha').requested, replaced);
+});
 
 /** The rejected record of `id`, checked against the schema, and whether its refs are gone. */
 async function rejected(id) {
