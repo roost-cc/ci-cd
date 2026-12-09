@@ -55,6 +55,20 @@ test('a third VM waits at maxVms 2 until a VM is destroyed', async () => {
   assert.equal(provider.peak, 2);
 });
 
+test('an acquire whose signal aborts while it waits for a slot makes no VM, and frees the slot', async () => {
+  const provider = createFakeProvider({ maxVms: 1 });
+  const { pool } = newPool(provider);
+  const first = await pool.acquire('job-a', 'gate');
+  const limit = new AbortController();
+  const waiting = pool.acquire('job-b', 'gate', limit.signal);
+  limit.abort(new Error('time limit'));
+  await pool.release(first);
+  await assert.rejects(waiting, { message: 'time limit' });
+  assert.equal(provider.calls.filter(([name]) => name === 'create').length, 1);
+  const vm = await pool.acquire('job-c', 'gate');
+  assert.deepEqual([...provider.vms.keys()], [vm.id]);
+});
+
 test('a failed create frees its slot', async () => {
   const provider = createFakeProvider({ maxVms: 1 });
   const create = provider.create;
