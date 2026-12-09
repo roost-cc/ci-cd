@@ -61,28 +61,34 @@ async function recordOf(id) {
 
 test('a create that never ends does not stop the poll loop', async () => {
   const provider = createFakeProvider();
-  // The first create makes and tags vm-1, and never ends; later creates end.
+  // The first create makes and tags vm-1, and never ends.
+  let createStarted;
+  const created = new Promise((resolve) => {
+    createStarted = resolve;
+  });
   const create = provider.create;
   provider.create = (size) => {
-    provider.create = create;
     create(size);
+    createStarted();
     return new Promise(() => {});
   };
-  // Each poll sweeps; a job's limit is 600 ms.
+  // Each poll sweeps, and each sweep after the create waits for it until the
+  // job's limit of 10 minutes ends the wait.
   const config = {
     ...remotes.config,
     poll_seconds: 0.02,
     sweep_minutes: 0.0001,
-    job: { ...remotes.config.job, timeout_minutes: 0.01 },
+    job: { ...remotes.config.job, timeout_minutes: 10 },
   };
-  const request = { kind: 'test-only', repos: ['alpha'] };
-  remotes.pushRequest('alpha', jobId(1), request);
+  remotes.pushRequest('alpha', jobId(1), { kind: 'test-only', repos: ['alpha'] });
   const queue = startQueue({ config, provider, log: () => {} });
   try {
-    assert.equal((await recordOf(jobId(1))).verdict, 'error');
-    // A later poll still reads a new request, and its job gets a VM.
-    remotes.pushRequest('alpha', jobId(2), request);
-    assert.equal((await recordOf(jobId(2))).verdict, 'pass');
+    await created;
+    // A later poll still reads a new request and rejects it, while the job
+    // still waits for its VM.
+    remotes.pushRequest('alpha', jobId(2), { kind: 'test-only' });
+    assert.equal((await recordOf(jobId(2))).verdict, 'rejected');
+    assert.equal(await remotes.record(jobId(1)), null);
   } finally {
     await queue.stop();
   }
