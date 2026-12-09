@@ -64,6 +64,28 @@ test('a job image without a digest fails and names job.image', async () => {
   assert.match((await loadError(config)) ?? '', /^- job\.image: must match pattern/m);
 });
 
+// Each key whose value a timer waits for, and the most it may be: a Node.js
+// timer waits at most 2147483647 ms.
+const TIMER_KEYS = [
+  { path: ['poll_seconds'], maximum: Math.floor(2147483647 / 1000) },
+  { path: ['push', 'backoff_seconds'], maximum: Math.floor(2147483647 / 1000) },
+  { path: ['job', 'timeout_minutes'], maximum: Math.floor(2147483647 / 60_000) },
+];
+
+for (const { path, maximum } of TIMER_KEYS) {
+  test(`a config with ${path.join('.')} over the timer limit is refused and names the key`, async () => {
+    const config = structuredClone(EXAMPLE);
+    const parent = path.slice(0, -1).reduce((object, key) => object[key], config);
+    parent[path.at(-1)] = maximum;
+    assert.equal(await loadError(config), null);
+    parent[path.at(-1)] = maximum + 1;
+    assert.match(
+      (await loadError(config)) ?? '',
+      new RegExp(`^- ${RegExp.escape(path.join('.'))}: must be <= ${maximum}`, 'm'),
+    );
+  });
+}
+
 test('a config with a key the schema does not know fails and names it', async () => {
   assert.match((await loadError({ ...EXAMPLE, poll_minutes: 1 })) ?? '', /^- poll_minutes: is not allowed here/m);
 });

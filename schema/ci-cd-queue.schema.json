@@ -20,6 +20,18 @@
     "provider"
   ],
   "additionalProperties": false,
+  "$defs": {
+    "timer_seconds": {
+      "description": "a time that a Node.js timer waits: at most 2147483647 ms, so at most 2147483 seconds",
+      "type": "integer",
+      "maximum": 2147483
+    },
+    "timer_minutes": {
+      "description": "a time that a Node.js timer waits: at most 2147483647 ms, so at most 35791 minutes",
+      "type": "integer",
+      "maximum": 35791
+    }
+  },
   "properties": {
     "schema": { "const": "ci-cd-queue/v1" },
     "repos": {
@@ -45,6 +57,7 @@
     },
     "poll_seconds": {
       "title": "The time between two polls.",
+      "$ref": "#/$defs/timer_seconds",
       "type": "integer",
       "minimum": 1
     },
@@ -101,6 +114,7 @@
         },
         "backoff_seconds": {
           "title": "The time between two attempts of a push.",
+          "$ref": "#/$defs/timer_seconds",
           "type": "integer",
           "minimum": 0
         }
@@ -123,6 +137,7 @@
         },
         "timeout_minutes": {
           "title": "How long a job may run before the queue destroys its VM.",
+          "$ref": "#/$defs/timer_minutes",
           "type": "integer",
           "minimum": 1
         }
