@@ -1230,10 +1230,110 @@ bin/ci queue serve --config <path> [--once]
 ```
 
 `queue serve` starts the gate queue: a service that tests each change on its
-merge result before it lands. It reads no queue requests yet: a poll starts no
-job. Without `--once` it polls every `poll_seconds` until `SIGINT` or
-`SIGTERM`. With `--once` it runs one poll and exits 0. On `SIGINT` or `SIGTERM`
-it stops polling, destroys the VMs of the running jobs and exits 0.
+merge result before it lands. At each poll it reads the queue requests, rejects
+the invalid ones and finds the complete ones; it does not run a job yet.
+Without `--once` it polls every `poll_seconds` until `SIGINT` or `SIGTERM`.
+With `--once` it runs one poll and exits 0. On `SIGINT` or `SIGTERM` it stops
+polling, destroys the VMs of the running jobs and exits 0.
+
+### Queue requests
+
+A queue request is one ref, `refs/queue/<job-id>`, in each repo of its set,
+with the same job ID in every repo. The job ID is a
+[ULID](https://github.com/ulid/spec) in upper case, so job IDs sort by time.
+Each ref points to an annotated tag. The tag's target is the commit to test,
+and its message is the request as JSON, the same in every repo:
+
+```json
+{ "kind": "test-only", "repos": ["ci-cd", "shared-config"] }
+```
+
+`kind` is `test-only` or `landing`, and `repos` names the repos of the set by
+their names in the queue config, in the order the job runs them.
+[`schema/ci-cd-queue-request.schema.json`](schema/ci-cd-queue-request.schema.json)
+checks the message. A client pushes its branches, then pushes the tag to each
+repo of the set:
+
+```sh
+git tag -a -m '{"kind":"test-only","repos":["ci-cd","shared-config"]}' request <commit>
+git push origin refs/tags/request:refs/queue/01JF0000000000000000000001
+```
+
+A default `git fetch` does not fetch `refs/queue/*`, and GitHub lists those
+refs as neither a branch nor a tag. To cancel a request that has not started,
+delete its refs.
+
+1. At start the queue makes a bare clone of each repo in
+   `<work_dir>/repos/<name>.git`.
+2. At each poll it runs `git ls-remote <url> 'refs/queue/*'` for each repo, and
+   fetches each new ref into the bare clone to read it.
+3. It deletes a ref whose ID is not a ULID, and writes no record for it: the ID
+   names the record file.
+4. It rejects a request when a ref is not an annotated tag, when the message is
+   not JSON or fails the schema, when `repos` names a repo that is not in the
+   config or does not name the repo the ref is in, or when two copies of the
+   request differ.
+5. It holds a request until it has seen the ref in every repo of `repos`. It
+   rejects a request that is still not complete `request_timeout_minutes` after
+   the queue first saw it, and the record names the missing repos. The queue
+   keeps that time in memory, so a restart starts the clock again.
+6. A rejection writes a record with verdict `rejected`, whose `error` names the
+   reason, publishes it and deletes the request's refs.
+7. A job ID that has a record is finished. If its refs are still there, the
+   queue only deletes them again.
+
+### The record
+
+The queue writes one record per job, `<records_dir>/<job-id>.json`, checked by
+[`schema/ci-cd-queue-record.schema.json`](schema/ci-cd-queue-record.schema.json).
+It writes the record once, when the job ends, to a temporary file that it then
+renames, so a reader never sees half a record. The queue never deletes a
+record. Every property is always present, `null` when it does not apply:
+
+```json
+{
+  "schema": "ci-cd-queue-record/v1",
+  "job": "<ulid>",
+  "kind": "test-only",
+  "verdict": "pass",
+  "error": null,
+  "started": "2026-12-08T09:00:00.000Z",
+  "finished": "2026-12-08T09:06:00.000Z",
+  "image": "registry.example/ci-job@sha256:<64 hex>",
+  "reused_from": null,
+  "repos": [
+    {
+      "name": "ci-cd",
+      "requested": "<40 hex>",
+      "base": "<40 hex>",
+      "candidate": "<40 hex>",
+      "tree": "<40 hex>",
+      "gate": {}
+    }
+  ],
+  "landing": null,
+  "artifacts": "<artifacts_dir>/<job-id>"
+}
+```
+
+- `verdict` is `pass`, `fail`, `error` or `rejected`. A rejected record has
+  `error` set to the reason, and lists the repos where the queue saw the
+  request, with only `requested` set.
+- `gate` is the repo's whole `gate.json` (see
+  [Reports and the gate result](#reports-and-the-gate-result)).
+- `landing` is `null` for a test-only job.
+
+### Publishing
+
+Before it writes a record, the queue writes an empty marker file,
+`<records_dir>/<job-id>.unpublished`, so a queue that stops in between still
+publishes the record. Then it runs `publish_command` with the record's path
+added as the last argument. The queue knows nothing about what
+the command does. On exit 0 it removes the marker. At each poll it runs the
+command again for every marker, until the command exits 0, so the command must
+give the same result when it runs twice on the same record. After the record is
+written, the queue deletes the job's refs; if a delete fails, the next poll
+tries again.
 
 ### The queue config
 

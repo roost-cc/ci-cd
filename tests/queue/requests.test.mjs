@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { chmod, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, beforeEach, test } from 'node:test';
+
+import { createGit } from '../../lib/queue/git.mjs';
+import { createRequests } from '../../lib/queue/requests.mjs';
+import { validateQueueRecord } from '../../lib/schemas.mjs';
+import { createRemotes, git, jobId } from './helpers.mjs';
+
+const BOTH = { kind: 'test-only', repos: ['alpha', 'beta'] };
+
+let setup;
+beforeEach(async () => {
+  setup = await createRemotes(['alpha', 'beta']);
+});
+afterEach(() => setup.cleanup());
+
+/** A request reader on the setting's config, with its bare clones made. */
+async function reader(lines = []) {
+  const requests = createRequests({
+    config: setup.config,
+    git: createGit({ credentialHelper: setup.config.git.credential_helper, timeoutMs: 30_000 }),
+    log: (line) => lines.push(line),
+  });
+  await requests.prepare();
+  return requests;
+}
+
+/** The rejected record of `id`, checked against the schema, and whether its refs are gone. */
+async function rejected(id) {
+  const record = await setup.record(id);
+  assert.ok(record, `job ${id} has a record`);
+  assert.deepEqual(await validateQueueRecord(record), []);
+  assert.equal(record.verdict, 'rejected');
+  assert.deepEqual(setup.queueRefs('alpha'), []);
+  assert.deepEqual(setup.queueRefs('beta'), []);
+  // The publish command ran with the record's path.
+  assert.deepEqual(JSON.parse(await readFile(join(setup.publishDir, `${id}.json`), 'utf8')), record);
+  return record;
+}
+
+test("a request in both repos it names becomes one job, with each repo's commit", async () => {
+  const id = jobId(1);
+  const alpha = setup.pushRequest('alpha', id, BOTH);
+  const beta = setup.pushRequest('beta', id, BOTH);
+  const requests = await reader();
+  const { requests: listed, unlisted } = await requests.list();
+  assert.deepEqual([...listed.keys()], [id]);
+  assert.deepEqual(await requests.check(id, listed.get(id), unlisted), {
+    job: {
+      id,
+      kind: 'test-only',
+      repos: [
+        { name: 'alpha', requested: alpha },
+        { name: 'beta', requested: beta },
+      ],
+    },
+  });
+  // The ref and its tag are in the bare clone.
+  const clone = join(setup.config.work_dir, 'repos', 'alpha.git');
+  assert.equal(git(['cat-file', '-t', `refs/queue/${id}`], clone), 'tag');
+
+  const lines = await setup.pollOnce();
+  assert.deepEqual(lines, [`job ${id}: test-only request complete in alpha, beta`]);
+  assert.deepEqual(await setup.recordFiles(), []);
+});
+
+test('a request seen in only one of its repos makes no job and is held', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, BOTH);
+  const requests = await reader();
+  const { requests: listed, unlisted } = await requests.list();
+  assert.deepEqual(await requests.check(id, listed.get(id), unlisted), { held: true });
+  assert.deepEqual(await setup.pollOnce(), []);
+  assert.deepEqual(setup.queueRefs('alpha'), [id]);
+  assert.deepEqual(await setup.recordFiles(), []);
+});
+
+test('an incomplete request past request_timeout_minutes is rejected, names the missing repo, and loses its ref', async () => {
+  const id = jobId(1);
+  const commit = setup.pushRequest('alpha', id, BOTH);
+  const lines = await setup.pollOnce({ request_timeout_minutes: 0 });
+  const record = await rejected(id);
+  assert.equal(record.error, 'the request is not in beta after 0 minutes');
+  assert.equal(record.kind, 'test-only');
+  assert.deepEqual(record.repos, [
+    { name: 'alpha', requested: commit, base: null, candidate: null, tree: null, gate: null },
+  ]);
+  assert.deepEqual(lines, [`job ${id}: rejected: the request is not in beta after 0 minutes`]);
+});
+
+test('the timeout counts from the poll that first saw the request', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, BOTH);
+  const requests = await reader();
+  const { requests: listed, unlisted } = await requests.list();
+  const first = new Date('2026-12-08T09:00:00.000Z');
+  assert.deepEqual(await requests.check(id, listed.get(id), unlisted, first), { held: true });
+  const later = new Date(first.getTime() + setup.config.request_timeout_minutes * 60_000 - 1);
+  assert.deepEqual(await requests.check(id, listed.get(id), unlisted, later), { held: true });
+  const late = new Date(first.getTime() + setup.config.request_timeout_minutes * 60_000);
+  const { rejected: record } = await requests.check(id, listed.get(id), unlisted, late);
+  assert.equal(record.started, first.toISOString());
+  assert.equal(record.finished, late.toISOString());
+  // A repo whose refs git could not list may hold the missing copy.
+  assert.deepEqual(await requests.check(id, listed.get(id), new Set(['beta']), late), { held: true });
+});
+
+test('a ref that is a plain commit is rejected', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, null, { plain: true });
+  setup.pushRequest('beta', id, BOTH);
+  await setup.pollOnce();
+  const record = await rejected(id);
+  assert.equal(record.error, `alpha: refs/queue/${id} is a commit, not an annotated tag`);
+  assert.equal(record.kind, 'test-only');
+});
+
+test('a tag whose message is not JSON is rejected', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, 'please test this');
+  setup.pushRequest('beta', id, BOTH);
+  await setup.pollOnce();
+  assert.match((await rejected(id)).error, /^alpha: the tag's message is not JSON: Unexpected token/);
+});
+
+test('a tag whose message fails the request schema is rejected', async () => {
+  const id = jobId(1);
+  const wrong = { kind: 'merge', repos: ['alpha', 'beta'] };
+  setup.pushRequest('alpha', id, wrong);
+  setup.pushRequest('beta', id, wrong);
+  await setup.pollOnce();
+  const record = await rejected(id);
+  assert.equal(
+    record.error,
+    "alpha: the tag's message is not a queue request: kind: must be one of test-only, landing; beta: the tag's message is not a queue request: kind: must be one of test-only, landing",
+  );
+  assert.equal(record.kind, null);
+});
+
+test('a request that names a repo the queue does not serve is rejected', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, { kind: 'landing', repos: ['alpha', 'gamma'] });
+  await setup.pollOnce();
+  const record = await rejected(id);
+  assert.equal(record.error, 'alpha: the request names repos the queue does not serve: gamma');
+  assert.equal(record.kind, 'landing');
+});
+
+test('a request that does not name the repo it was found in is rejected', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, { kind: 'test-only', repos: ['beta'] });
+  setup.pushRequest('beta', id, { kind: 'test-only', repos: ['beta'] });
+  await setup.pollOnce();
+  assert.equal((await rejected(id)).error, 'alpha: the request does not name alpha, where it was found');
+});
+
+test('copies of a request that differ are rejected', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, BOTH);
+  setup.pushRequest('beta', id, { ...BOTH, kind: 'landing' });
+  await setup.pollOnce();
+  const record = await rejected(id);
+  assert.equal(record.error, 'the copies of the request differ: alpha and beta');
+  assert.equal(record.kind, null);
+});
+
+test('a ref whose ID is not a ULID is deleted with no record', async () => {
+  setup.pushRequest('alpha', 'not-a-ulid', BOTH);
+  const lines = await setup.pollOnce();
+  assert.deepEqual(setup.queueRefs('alpha'), []);
+  assert.deepEqual(await setup.recordFiles(), []);
+  assert.deepEqual(await readdir(setup.publishDir), []);
+  assert.deepEqual(lines, ['refs/queue/not-a-ulid: the ID is not a ULID; deleting the ref']);
+});
+
+test('a ref whose delete fails is deleted again at the next poll, with no second record', async () => {
+  const id = jobId(1);
+  setup.pushRequest('beta', id, BOTH);
+  setup.pushRequest('alpha', id, 'not json');
+  // From here, the remote refuses the first push it gets, then takes every later one.
+  const hook = join(setup.remote('alpha'), 'hooks', 'pre-receive');
+  await writeFile(hook, '#!/bin/sh\nif [ ! -e refused ]; then : >refused; echo "refusing this once" >&2; exit 1; fi\n');
+  await chmod(hook, 0o755);
+
+  const lines = await setup.pollOnce();
+  assert.match(
+    lines.join('\n'),
+    new RegExp(`could not delete refs/queue/${id} in alpha; the next poll tries again: .*refusing this once`, 's'),
+  );
+  assert.deepEqual(setup.queueRefs('alpha'), [id]);
+  assert.deepEqual(setup.queueRefs('beta'), []);
+  const record = await setup.record(id);
+  assert.equal(record.verdict, 'rejected');
+
+  assert.deepEqual(await setup.pollOnce(), []);
+  assert.deepEqual(setup.queueRefs('alpha'), []);
+  assert.deepEqual(await setup.record(id), record);
+  assert.deepEqual(await readdir(setup.publishDir), [`${id}.json`]);
+});
+
+test('--once on two repos rejects the invalid request and hands on the complete one', async () => {
+  const complete = jobId(2);
+  const invalid = jobId(1);
+  setup.pushRequest('alpha', complete, BOTH);
+  setup.pushRequest('beta', complete, BOTH);
+  setup.pushRequest('alpha', invalid, { kind: 'test-only' });
+  const lines = await setup.pollOnce();
+  assert.deepEqual(lines, [
+    `job ${invalid}: rejected: alpha: the tag's message is not a queue request: repos: is required: a queue request holds kind and repos, and nothing else`,
+    `job ${complete}: test-only request complete in alpha, beta`,
+  ]);
+  assert.deepEqual(await setup.recordFiles(), [`${invalid}.json`]);
+  assert.deepEqual(await readdir(setup.publishDir), [`${invalid}.json`]);
+  assert.deepEqual(setup.queueRefs('alpha'), [complete]);
+  assert.deepEqual(setup.queueRefs('beta'), [complete]);
+});
+
+test('a failed publish of a rejection is run again at the next poll', async () => {
+  const id = jobId(1);
+  setup.pushRequest('alpha', id, 'not json');
+  await writeFile(join(setup.publishDir, 'fail'), '');
+  const lines = await setup.pollOnce();
+  assert.match(lines.at(-1), new RegExp(`^job ${id}: the publish command exited 1; the next poll runs it again`));
+  assert.deepEqual(await setup.recordFiles(), [`${id}.json`, `${id}.unpublished`]);
+  // The record is written, so the refs go even though the publish failed.
+  assert.deepEqual(setup.queueRefs('alpha'), []);
+
+  await rm(join(setup.publishDir, 'fail'));
+  assert.deepEqual(await setup.pollOnce(), []);
+  assert.deepEqual(await setup.recordFiles(), [`${id}.json`]);
+  assert.deepEqual(await readdir(setup.publishDir), [`${id}.json`]);
+});

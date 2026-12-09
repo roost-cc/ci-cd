@@ -8,17 +8,21 @@ import { after, before, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
+import { createRemotes } from './helpers.mjs';
 
 const CI = fileURLToPath(new URL('../../bin/ci', import.meta.url));
 const CONFIG_FILE = fileURLToPath(new URL('./fixtures/config.json', import.meta.url));
 const EXAMPLE = JSON.parse(await readFile(CONFIG_FILE, 'utf8'));
 
 let dir;
+let remotes;
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'ci-cd-queue-cli-'));
+  remotes = await createRemotes(['alpha']);
 });
 after(async () => {
   await rm(dir, { recursive: true, force: true });
+  await remotes.cleanup();
 });
 
 function ci(...args) {
@@ -29,7 +33,7 @@ function ci(...args) {
 test('--once sweeps the leaked VMs, runs one poll and ends with no VM left', async () => {
   const provider = createFakeProvider({ leaked: ['old-1'] });
   const lines = [];
-  const queue = startQueue({ config: EXAMPLE, provider, once: true, log: (line) => lines.push(line) });
+  const queue = startQueue({ config: remotes.config, provider, once: true, log: (line) => lines.push(line) });
   await queue.finished;
   assert.equal(provider.vms.size, 0);
   assert.deepEqual(provider.calls, [['list'], ['destroy', 'old-1']]);
@@ -38,7 +42,7 @@ test('--once sweeps the leaked VMs, runs one poll and ends with no VM left', asy
 
 test('a stop ends a queue that waits for its next poll', async () => {
   const provider = createFakeProvider();
-  const queue = startQueue({ config: EXAMPLE, provider, log: () => {} });
+  const queue = startQueue({ config: remotes.config, provider, log: () => {} });
   const started = Date.now();
   await queue.stop();
   await queue.finished;
