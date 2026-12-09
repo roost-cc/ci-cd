@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
-import { createRemotes } from './helpers.mjs';
+import { createRemotes, jobId } from './helpers.mjs';
 
 const CI = fileURLToPath(new URL('../../bin/ci', import.meta.url));
 const CONFIG_FILE = fileURLToPath(new URL('./fixtures/config.json', import.meta.url));
@@ -47,6 +47,45 @@ test('a stop ends a queue that waits for its next poll', async () => {
   await queue.stop();
   await queue.finished;
   assert.ok(Date.now() - started < EXAMPLE.poll_seconds * 1000);
+});
+
+// Waits up to 5 s for the record of the job `id`.
+async function recordOf(id) {
+  for (let waited = 0; waited < 5000; waited += 20) {
+    const record = await remotes.record(id);
+    if (record) return record;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail(`no record of job ${id} after 5 s`);
+}
+
+test('a create that never ends does not stop the poll loop', async () => {
+  const provider = createFakeProvider();
+  // The first create makes and tags vm-1, and never ends; later creates end.
+  const create = provider.create;
+  provider.create = (size) => {
+    provider.create = create;
+    create(size);
+    return new Promise(() => {});
+  };
+  // Each poll sweeps; a job's limit is 600 ms.
+  const config = {
+    ...remotes.config,
+    poll_seconds: 0.02,
+    sweep_minutes: 0.0001,
+    job: { ...remotes.config.job, timeout_minutes: 0.01 },
+  };
+  const request = { kind: 'test-only', repos: ['alpha'] };
+  remotes.pushRequest('alpha', jobId(1), request);
+  const queue = startQueue({ config, provider, log: () => {} });
+  try {
+    assert.equal((await recordOf(jobId(1))).verdict, 'error');
+    // A later poll still reads a new request, and its job gets a VM.
+    remotes.pushRequest('alpha', jobId(2), request);
+    assert.equal((await recordOf(jobId(2))).verdict, 'pass');
+  } finally {
+    await queue.stop();
+  }
 });
 
 test('bin/ci queue --help prints the queue usage', () => {

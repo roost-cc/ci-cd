@@ -223,6 +223,29 @@ test('a stop whose destroy fails, and a create that ends after the stop, leave t
   assert.equal(provider.vms.size, 0);
 });
 
+test("a create that never ends does not hold a sweep or later acquires forever: its job's limit ends the wait", async () => {
+  const provider = createFakeProvider({ maxVms: 2 });
+  // The first create makes and tags vm-1, and never ends; later creates end.
+  const create = provider.create;
+  provider.create = (size) => {
+    provider.create = create;
+    create(size);
+    return new Promise(() => {});
+  };
+  const { pool } = newPool(provider);
+  const limit = new AbortController();
+  pool.acquire('job-a', 'gate', limit.signal);
+  await tick();
+  const sweep = pool.sweep();
+  const next = pool.acquire('job-b', 'gate');
+  assert.equal(await settled(sweep), false);
+  limit.abort(new Error('time limit'));
+  await sweep;
+  const vm = await next;
+  // No job owns vm-1, so the sweep destroyed it.
+  assert.deepEqual([...provider.vms.keys()], [vm.id]);
+});
+
 // Each way a job can wait in acquire() while a sweep finds a leaked VM. `before`
 // runs before the sweep; `during` runs while the sweep destroys the leaked VM,
 // and resolves to `{ waiting }`, the waiting acquire. `creates`: the creates
