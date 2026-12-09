@@ -211,6 +211,9 @@ printf 'test: validate checks a version 2 file against its schema\n'
   mkdir -p "$V2_DIR"
   run_ci gate-v2-valid validate --target local --platform linux/amd64 >"$V2_DIR/valid.out"
   assert_contains "$V2_DIR/valid.out" "ci-cd: config valid:"
+  # A test stage's reports.junit and reports.coverage each take a list of paths.
+  run_ci gate-v2-valid validate --config report-lists.json --target local --platform linux/amd64 >"$V2_DIR/lists.out"
+  assert_contains "$V2_DIR/lists.out" "ci-cd: config valid:"
 
   # Each file of gate-v2-invalid breaks one rule: validate refuses it with
   # exactly one error, which names the path at fault.
@@ -242,6 +245,11 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses actions-test 'actions.test: version 2 declares'
   refuses top-level-vulns 'vulns: version 2 declares vulns as stages.vulns'
   refuses mixed-coverage-formats 'stages: all test stages write one coverage format'
+  # A list of report paths is not empty, holds no empty or repeated path, and keeps to one coverage format.
+  refuses test-stage-empty-junit-list 'stages.unit.reports.junit: must NOT have fewer than 1 items'
+  refuses test-stage-blank-junit-item 'stages.unit.reports.junit[1]: must NOT have fewer than 1 characters'
+  refuses test-stage-repeated-coverage-item 'stages.unit.reports.coverage: must NOT have duplicate items'
+  refuses test-stage-mixed-coverage-list 'stages: all test stages write one coverage format'
   # A command, a script, a skip reason or a name of spaces and line breaks is blank.
   refuses stage-blank-command 'stages.lint.commands[0]: must not be blank'
   refuses stage-blank-required-tool 'stages.lint.required_tools[0]: must not be blank'
@@ -2698,6 +2706,117 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   edit_config retry 'c.stages.unit.commands.push("echo second-command-ran")'
   quarantine_needs_whole_run quarantined "a quarantined failure in a command before the last"
   git -C "$STAGES_DIR/retry" checkout -q -- .ci-cd.json
+
+  # A unit stage with two test runners lists two JUnit and two LCOV reports.
+  # The flaky "adds" of the first report is a flake, the failing quarantined
+  # test of the second report does not fail the stage, and the coverage stage
+  # passes diff-cover both coverage reports.
+  v2_repo two-runners gate-v2-retry
+  edit_config two-runners '
+    c.stages.unit.reports = {
+      junit: ["reports/unit.xml", "reports/browser.xml"],
+      coverage: ["reports/unit.lcov", "reports/browser.lcov"],
+    };
+    c.stages.coverage = { changed_lines: 0, floor: 0, exclude: [] };
+  '
+  covered 100 100
+  RETRY_CASE=two-runners
+  export RETRY_CASE
+  rm -f "$RETRY_MARKER"
+  v2_gate two-runners --mode full
+  assert_code 0 "a unit stage with two test runners"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === true && r.stages[6].status === 'pass'"
+  assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }])"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
+  two_runner_reports=$(dirname "$RESULT")/unit
+  for file in junit-1.xml junit-2.xml coverage-1.lcov coverage-2.lcov junit-1.first.xml junit-2.first.xml; do
+    assert_file_exists "$two_runner_reports/$file"
+  done
+  test ! -e "$two_runner_reports/junit.xml" || fail "a stage with a list of reports collects no junit.xml"
+  test "$(diff_cover_args 1 | cut -d' ' -f1-2)" = "$two_runner_reports/coverage-1.lcov $two_runner_reports/coverage-2.lcov" ||
+    fail "diff-cover must get both coverage reports: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  for file in total-unit-1.json total-unit-2.json; do
+    assert_file_exists "$(dirname "$RESULT")/coverage/$file"
+  done
+  # partial_junit_rerun_does_not_record_flake: a run that leaves out one listed
+  # JUnit report gives no testcases, so the other report's "adds" cannot make a
+  # flake. Each row: the run that leaves out unit.xml, the exit code, the unit
+  # stage's status.
+  RETRY_CASE=two-runners-partial
+  for row in 'first 0 pass' 'rerun 1 fail'; do
+    set -- $row
+    RETRY_DROP=$1
+    export RETRY_DROP
+    rm -f "$RETRY_MARKER"
+    v2_gate two-runners --mode full
+    assert_code "$2" "a unit stage whose $1 run leaves out one of two JUnit reports"
+    assert_json "$RESULT" "r.stages[3].status === '$3' && r.stages[3].reran === true && r.flakes.length === 0"
+    assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
+  done
+  unset RETRY_DROP
+  # second_junit_preserve_failure_keeps_consistent_names: when the rename of a
+  # first-run JUnit report fails, the stage fails with no rerun, and every
+  # report keeps its first-run name. Each row: the item whose rename fails.
+  RETRY_CASE=two-runners-blocked
+  for RETRY_BLOCK in 1 2; do
+    export RETRY_BLOCK
+    rm -f "$RETRY_MARKER"
+    v2_gate two-runners --mode full
+    assert_code 1 "a unit stage whose JUnit report $RETRY_BLOCK cannot be renamed"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.flakes.length === 0"
+    for item in 1 2; do
+      test -f "$two_runner_reports/junit-$item.xml" || fail "junit-$item.xml must keep its first-run name"
+      test ! -f "$two_runner_reports/junit-$item.first.xml" || fail "no junit-$item.first.xml without a rerun"
+    done
+  done
+  unset RETRY_BLOCK
+  # junit_rollback_failure_reports_partial_names_and_original_error: when a
+  # first-run JUnit rename fails, every earlier report is tried for its name
+  # back, also after one of them fails. The stage fails with no rerun and
+  # reports the rename's error; a report that keeps its .first.xml name is in
+  # the log. Each row: the renames that fail (fail-rename.mjs; the first is the
+  # stage's error), the published JUnit reports, and the report the log names
+  # (- for none).
+  edit_config two-runners '
+    c.stages.unit.reports.junit = ["reports/unit.xml", "reports/browser.xml", "reports/third.xml"];
+  '
+  RETRY_CASE=three-runners
+  for row in \
+    'junit-1.first.xml junit-1.xml,junit-2.xml,junit-3.xml -' \
+    'junit-3.first.xml junit-1.xml,junit-2.xml,junit-3.xml -' \
+    'junit-3.first.xml,junit-2.xml junit-1.xml,junit-2.first.xml,junit-3.xml junit-2.first.xml' \
+    'junit-3.first.xml,junit-1.xml junit-1.first.xml,junit-2.xml,junit-3.xml junit-1.first.xml'; do
+    set -- $row
+    rm -f "$RETRY_MARKER"
+    NODE_OPTIONS="--import=$ROOT/tests/fixtures/gate-v2-retry/fail-rename.mjs" FAIL_RENAME=$1
+    export NODE_OPTIONS FAIL_RENAME
+    v2_gate two-runners --mode full
+    unset NODE_OPTIONS FAIL_RENAME
+    assert_code 1 "a unit stage whose renames to $1 fail"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.flakes.length === 0"
+    published=$(ls "$(dirname "$RESULT")/unit" | grep '^junit' | paste -sd, -)
+    test "$published" = "$2" || fail "renames to $1 failing must publish $2, got $published"
+    assert_contains "$STAGES_DIR/two-runners.out" "EACCES: injected, rename '"
+    assert_contains "$STAGES_DIR/two-runners.out" "/unit/${1%%,*}'"
+    if [ "$3" = - ]; then
+      assert_not_contains 'keeps its name' "$STAGES_DIR/two-runners.out"
+    else
+      assert_contains "$STAGES_DIR/two-runners.out" "ci-cd: stage unit: unit/$3 keeps its name: EACCES"
+    fi
+  done
+  # one_item_coverage_list_total_name: each coverage report gets its own total
+  # file, also when it is the only one. Each row: reports.coverage as JSON, and
+  # the name of its total file.
+  RETRY_CASE=flaky
+  for row in '["reports/unit.lcov"] total-unit-1.json' '"reports/unit.lcov" total-unit.json'; do
+    set -- $row
+    edit_config two-runners "c.stages.unit.reports = { junit: 'reports/unit.xml', coverage: $1 }"
+    rm -f "$RETRY_MARKER"
+    v2_gate two-runners --mode full
+    assert_code 0 "a unit stage with the coverage report $1"
+    assert_file_exists "$(dirname "$RESULT")/coverage/$2"
+  done
 
   # An invalid quarantine list fails the run with the schema's message, before any stage.
   printf '{ "version": 1, "tests": [{ "id": "test/math.test.js::adds" }] }\n' >|"$STAGES_DIR/retry/ci/quarantine.json"

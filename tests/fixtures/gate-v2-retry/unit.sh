@@ -39,6 +39,21 @@
 #   crash        exits 1 with a report that has no testcase
 #   truncated    exits 1 with a cut-off report while $RETRY_MARKER is missing,
 #                and makes it; then passes
+#   two-runners  as flaky, and a second runner writes reports/browser.lcov and
+#                reports/browser.xml, where the quarantined
+#                tests.test_net::test_timeout always fails; exits 1
+#   two-runners-partial
+#                as two-runners, and browser.xml also holds "adds" (one ID in
+#                two reports), which fails and passes with the first report's;
+#                the run that RETRY_DROP names (first or rerun) leaves out
+#                reports/unit.xml
+#   two-runners-blocked
+#                as two-runners, and the first run makes a directory
+#                unit/junit-$RETRY_BLOCK.first.xml in the gate's run directory,
+#                so that report's rename to it fails
+#   three-runners
+#                as two-runners, and a third JUnit report reports/third.xml,
+#                a copy of browser.xml
 # The node cases write node --test's shape: an absolute file attribute, or
 # $RETRY_FILE when it is set.
 set -eu
@@ -174,5 +189,50 @@ EOF
       printf '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n<testsuite name="math">\n<testcase name="adds"' >reports/unit.xml
       exit 1
     fi
+    ;;
+  two-runners)
+    printf 'end_of_record\n' >reports/browser.lcov
+    cat >reports/browser.xml <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="pytest" tests="1" failures="1">
+<testcase classname="tests.test_net" name="test_timeout" time="0.02"><failure message="timed out">TimeoutError</failure></testcase>
+</testsuite>
+EOF
+    if [ -e "${RETRY_MARKER:?}" ]; then
+      node_report pass pass || true
+    else
+      : >"$RETRY_MARKER"
+      node_report fail pass || true
+    fi
+    exit 1
+    ;;
+  two-runners-partial)
+    printf 'end_of_record\n' >reports/browser.lcov
+    if [ -e "${RETRY_MARKER:?}" ]; then
+      run=rerun adds=pass
+    else
+      : >"$RETRY_MARKER"
+      run=first adds=fail
+    fi
+    {
+      printf '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n<testsuite name="browser">\n'
+      testcase adds "$adds"
+      printf '<testcase classname="tests.test_net" name="test_timeout"><failure message="timed out">TimeoutError</failure></testcase>\n'
+      printf '</testsuite>\n</testsuites>\n'
+    } >reports/browser.xml
+    node_report "$adds" pass || true
+    if [ "$run" = "${RETRY_DROP:?}" ]; then rm reports/unit.xml; fi
+    exit 1
+    ;;
+  two-runners-blocked)
+    for dir in .git/ci-cd/gate/*.run-*; do
+      if [ -d "$dir" ]; then mkdir -p "$dir/unit/junit-${RETRY_BLOCK:?}.first.xml"; fi
+    done
+    RETRY_CASE=two-runners sh "$0"
+    ;;
+  three-runners)
+    RETRY_CASE=two-runners sh "$0" || true
+    cp reports/browser.xml reports/third.xml
+    exit 1
     ;;
 esac

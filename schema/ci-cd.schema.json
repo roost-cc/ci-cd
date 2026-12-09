@@ -245,11 +245,21 @@
           "required": ["junit", "coverage"],
           "additionalProperties": false,
           "properties": {
-            "junit": { "type": "string", "minLength": 1 },
+            "junit": {
+              "title": "A path, or a list of paths for a stage that runs more than one test runner.",
+              "type": ["string", "array"],
+              "minLength": 1,
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            },
             "coverage": {
-              "description": "LCOV (.lcov, .info) or Cobertura (.xml).",
-              "type": "string",
-              "pattern": "\\.(lcov|info|xml)$"
+              "title": "LCOV (.lcov, .info) or Cobertura (.xml): a path, or a list of paths for a stage that runs more than one test runner.",
+              "type": ["string", "array"],
+              "pattern": "\\.(lcov|info|xml)$",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "\\.(lcov|info|xml)$" }
             }
           }
         }
@@ -282,7 +292,13 @@
         "reports": {
           "type": "object",
           "required": ["coverage"],
-          "properties": { "coverage": { "type": "string", "pattern": "\\.xml$" } }
+          "properties": {
+            "coverage": {
+              "type": ["string", "array"],
+              "pattern": "\\.xml$",
+              "contains": { "type": "string", "pattern": "\\.xml$" }
+            }
+          }
         }
       }
     },
@@ -293,7 +309,13 @@
         "reports": {
           "type": "object",
           "required": ["coverage"],
-          "properties": { "coverage": { "type": "string", "pattern": "\\.(lcov|info)$" } }
+          "properties": {
+            "coverage": {
+              "type": ["string", "array"],
+              "pattern": "\\.(lcov|info)$",
+              "contains": { "type": "string", "pattern": "\\.(lcov|info)$" }
+            }
+          }
         }
       }
     },
