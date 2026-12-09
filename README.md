@@ -1223,6 +1223,65 @@ can provide them without the core runner knowing which system invoked it.
 - `CI_EXIT_CODE`: the exit code from the failed command. Set only after a
   failure.
 
+## Queue
+
+```sh
+bin/ci queue serve --config <path> [--once]
+```
+
+`queue serve` starts the gate queue: a service that tests each change on its
+merge result before it lands. It reads no queue requests yet: a poll starts no
+job. Without `--once` it polls every `poll_seconds` until `SIGINT` or
+`SIGTERM`. With `--once` it runs one poll and exits 0. On `SIGINT` or `SIGTERM`
+it stops polling, destroys the VMs of the running jobs and exits 0.
+
+### The queue config
+
+The config is a JSON file, checked against
+[`schema/ci-cd-queue.schema.json`](schema/ci-cd-queue.schema.json). Every key is
+required, and no key has a default. If a key is missing or wrong, the queue
+stops at start and prints one line per error, with the key's path.
+
+| Key                       | What it sets                                                                                                                                                                                                   |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`                  | `ci-cd-queue/v1`.                                                                                                                                                                                              |
+| `repos`                   | The repos the queue serves, by name: `{ "<name>": { "url": "<git URL>" } }`. The name names the repo's bare clone and its directory on the VM.                                                                 |
+| `poll_seconds`            | The time between two polls.                                                                                                                                                                                    |
+| `request_timeout_minutes` | How long the queue holds a request that it has not seen in every repo of its set.                                                                                                                              |
+| `sweep_minutes`           | The time between two leaked-VM sweeps. The queue also sweeps at start.                                                                                                                                         |
+| `work_dir`                | The queue's bare clones and landing journals.                                                                                                                                                                  |
+| `records_dir`             | The queue's records, one file per job.                                                                                                                                                                         |
+| `artifacts_dir`           | The logs and reports that each job collects off its VM.                                                                                                                                                        |
+| `publish_command`         | The command that publishes a record, as an argument list. The queue adds the record's path as the last argument.                                                                                               |
+| `git.credential_helper`   | git's `credential.helper`. Every git command that reaches a remote runs with `-c credential.helper= -c credential.helper=<value>`: the empty value clears any inherited helper. The queue holds no credential. |
+| `push.attempts`           | How many times the queue tries a push that fails for a transient reason.                                                                                                                                       |
+| `push.backoff_seconds`    | The time between two attempts of a push.                                                                                                                                                                       |
+| `job.image`               | The OCI job image, pinned by digest (`<name>@sha256:<64 hex>`), so the record names the exact image.                                                                                                           |
+| `job.size`                | The VM size that the queue asks the provider for. The provider's settings define the sizes.                                                                                                                    |
+| `job.timeout_minutes`     | How long a job may run before the queue destroys its VM.                                                                                                                                                       |
+| `provider.kind`           | The VM provider. No kind is built in yet: the queue stops at start on any kind, and names the known kinds.                                                                                                     |
+| `provider.settings`       | The path of the provider's settings file, which the provider reads and checks.                                                                                                                                 |
+
+### The provider seam
+
+A VM provider makes the VMs that run the jobs. `lib/queue/provider.mjs`
+describes its operations:
+
+- `create(size)` makes a VM of `size` from the provider's machine image, and
+  resolves once SSH answers.
+- `run(vm, command, { stdin, onOutput })` runs a shell command on the VM,
+  streams its output to `onOutput`, and resolves to its exit code.
+- `collect(vm, remotePath, localDir)` copies a directory off the VM.
+- `destroy(vm)` deletes the VM.
+- `list()` returns every VM that the provider tagged.
+- `maxVms` is the limit on concurrent VMs, from the provider's settings.
+
+`lib/queue/providers.mjs` maps each `provider.kind` to the module that
+implements it. The queue never holds more than `maxVms` VMs: a job that needs
+one more waits until a VM is destroyed. The queue records which job owns each
+VM. At start, and every `sweep_minutes`, it destroys each VM from `list()` that
+no job owns.
+
 ## Relationship To `bl`
 
 `bl` coordinates backlog stories, repo scope, worktrees, review, and cleanup.

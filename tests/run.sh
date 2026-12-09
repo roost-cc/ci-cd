@@ -2825,6 +2825,10 @@ assert_contains "$ROOT/README.md" "commit SHA"
 assert_contains "$ROOT/examples/runners/github-actions/ci.yml" "--branch v1"
 assert_contains "$ROOT/examples/runners/gitlab-ci.yml" "--branch v1"
 
+printf 'test: the queue (node:test)\n'
+# node --test reads each argument as a file or a glob pattern; it does not search a directory.
+node --test "$ROOT/tests/queue/"*.test.mjs
+
 printf 'test: the suite leaves no record in this clone\n'
 test "$(ls -A "$OWN_CHECKS" 2>/dev/null || true)" = "$OWN_CHECKS_BEFORE" ||
   fail "the suite added a file under $OWN_CHECKS: $(ls -A "$OWN_CHECKS")"
