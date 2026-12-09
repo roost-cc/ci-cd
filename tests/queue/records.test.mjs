@@ -135,7 +135,21 @@ test('a publish command that cannot start keeps the marker', async () => {
   const lines = [];
   await writeRecord(config, { ...EXAMPLE }, { log: (line) => lines.push(line) });
   assert.ok((await readdir(config.records_dir)).includes(`${EXAMPLE.job}.unpublished`));
-  assert.match(lines[0], /the publish command could not start: spawn .*missing ENOENT/);
+  assert.match(lines[0], /the publish command did not finish; .*\n.*missing could not start: spawn .*missing ENOENT/);
+});
+
+test('a publish command that a signal kills keeps the marker, and the log names the signal', async () => {
+  const config = {
+    ...setup.config,
+    records_dir: join(setup.dir, 'killed'),
+    publish_command: ['/bin/sh', '-c', 'kill -9 $$', 'publish'],
+  };
+  const lines = [];
+  await writeRecord(config, { ...EXAMPLE }, { log: (line) => lines.push(line) });
+  assert.ok((await readdir(config.records_dir)).includes(`${EXAMPLE.job}.unpublished`));
+  assert.deepEqual(lines, [
+    `job ${EXAMPLE.job}: the publish command did not finish; the next poll runs it again:\n/bin/sh was killed by SIGKILL`,
+  ]);
 });
 
 test('a marker without a record waits for the record', async () => {
