@@ -39,6 +39,9 @@
 #   crash        exits 1 with a report that has no testcase
 #   truncated    exits 1 with a cut-off report while $RETRY_MARKER is missing,
 #                and makes it; then passes
+#   two-runners  as flaky, and a second runner writes reports/browser.lcov and
+#                reports/browser.xml, where the quarantined
+#                tests.test_net::test_timeout always fails; exits 1
 # The node cases write node --test's shape: an absolute file attribute, or
 # $RETRY_FILE when it is set.
 set -eu
@@ -174,5 +177,21 @@ EOF
       printf '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n<testsuite name="math">\n<testcase name="adds"' >reports/unit.xml
       exit 1
     fi
+    ;;
+  two-runners)
+    printf 'end_of_record\n' >reports/browser.lcov
+    cat >reports/browser.xml <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="pytest" tests="1" failures="1">
+<testcase classname="tests.test_net" name="test_timeout" time="0.02"><failure message="timed out">TimeoutError</failure></testcase>
+</testsuite>
+EOF
+    if [ -e "${RETRY_MARKER:?}" ]; then
+      node_report pass pass || true
+    else
+      : >"$RETRY_MARKER"
+      node_report fail pass || true
+    fi
+    exit 1
     ;;
 esac

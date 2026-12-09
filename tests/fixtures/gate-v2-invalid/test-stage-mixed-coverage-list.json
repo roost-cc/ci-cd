@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "project": {
+    "name": "gate-v2-invalid"
+  },
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "skip": "not under test"
+    },
+    "lint": {
+      "skip": "not under test"
+    },
+    "typecheck": {
+      "skip": "not under test"
+    },
+    "unit": {
+      "commands": ["echo unit"],
+      "reports": {
+        "junit": ["unit.xml", "browser.xml"],
+        "coverage": ["unit.lcov", "browser-cobertura.xml"]
+      }
+    },
+    "integration": {
+      "skip": "not under test"
+    },
+    "e2e": {
+      "skip": "not under test"
+    },
+    "coverage": {
+      "skip": "not under test"
+    },
+    "vulns": {
+      "skip": "not under test"
+    }
+  }
+}

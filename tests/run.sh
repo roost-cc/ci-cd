@@ -211,6 +211,9 @@ printf 'test: validate checks a version 2 file against its schema\n'
   mkdir -p "$V2_DIR"
   run_ci gate-v2-valid validate --target local --platform linux/amd64 >"$V2_DIR/valid.out"
   assert_contains "$V2_DIR/valid.out" "ci-cd: config valid:"
+  # A test stage's reports.junit and reports.coverage each take a list of paths.
+  run_ci gate-v2-valid validate --config report-lists.json --target local --platform linux/amd64 >"$V2_DIR/lists.out"
+  assert_contains "$V2_DIR/lists.out" "ci-cd: config valid:"
 
   # Each file of gate-v2-invalid breaks one rule: validate refuses it with
   # exactly one error, which names the path at fault.
@@ -242,6 +245,10 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses actions-test 'actions.test: version 2 declares'
   refuses top-level-vulns 'vulns: version 2 declares vulns as stages.vulns'
   refuses mixed-coverage-formats 'stages: all test stages write one coverage format'
+  # A list of report paths is not empty, holds no empty path, and keeps to one coverage format.
+  refuses test-stage-empty-junit-list 'stages.unit.reports.junit: must NOT have fewer than 1 items'
+  refuses test-stage-blank-junit-item 'stages.unit.reports.junit[1]: must NOT have fewer than 1 characters'
+  refuses test-stage-mixed-coverage-list 'stages: all test stages write one coverage format'
   # A command, a script, a skip reason or a name of spaces and line breaks is blank.
   refuses stage-blank-command 'stages.lint.commands[0]: must not be blank'
   refuses stage-blank-required-tool 'stages.lint.required_tools[0]: must not be blank'
@@ -2698,6 +2705,39 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   edit_config retry 'c.stages.unit.commands.push("echo second-command-ran")'
   quarantine_needs_whole_run quarantined "a quarantined failure in a command before the last"
   git -C "$STAGES_DIR/retry" checkout -q -- .ci-cd.json
+
+  # A unit stage with two test runners lists two JUnit and two LCOV reports.
+  # The flaky "adds" of the first report is a flake, the failing quarantined
+  # test of the second report does not fail the stage, and the coverage stage
+  # passes diff-cover both coverage reports.
+  v2_repo two-runners gate-v2-retry
+  edit_config two-runners '
+    c.stages.unit.reports = {
+      junit: ["reports/unit.xml", "reports/browser.xml"],
+      coverage: ["reports/unit.lcov", "reports/browser.lcov"],
+    };
+    c.stages.coverage = { changed_lines: 0, floor: 0, exclude: [] };
+  '
+  covered 100 100
+  RETRY_CASE=two-runners
+  export RETRY_CASE
+  rm -f "$RETRY_MARKER"
+  v2_gate two-runners --mode full
+  assert_code 0 "a unit stage with two test runners"
+  assert_gate_schema "$RESULT"
+  assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === true && r.stages[6].status === 'pass'"
+  assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'test/math.test.js::adds' }])"
+  assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
+  two_runner_reports=$(dirname "$RESULT")/unit
+  for file in junit-1.xml junit-2.xml coverage-1.lcov coverage-2.lcov junit-1.first.xml junit-2.first.xml; do
+    assert_file_exists "$two_runner_reports/$file"
+  done
+  test ! -e "$two_runner_reports/junit.xml" || fail "a stage with a list of reports collects no junit.xml"
+  test "$(diff_cover_args 1 | cut -d' ' -f1-2)" = "$two_runner_reports/coverage-1.lcov $two_runner_reports/coverage-2.lcov" ||
+    fail "diff-cover must get both coverage reports: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  for file in total-unit-1.json total-unit-2.json; do
+    assert_file_exists "$(dirname "$RESULT")/coverage/$file"
+  done
 
   # An invalid quarantine list fails the run with the schema's message, before any stage.
   printf '{ "version": 1, "tests": [{ "id": "test/math.test.js::adds" }] }\n' >|"$STAGES_DIR/retry/ci/quarantine.json"

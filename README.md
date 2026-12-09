@@ -173,9 +173,11 @@ Every v1 key keeps its meaning, with these changes:
   error, and so is `skip_if_missing`. `setup` also names
   its `lockfiles`, the files whose change makes the fast check run it. The test
   stages `unit`, `integration` and `e2e` also name their `reports`: `junit`
-  and `coverage`, paths relative to the stage's working directory. All test
-  stages write one coverage format, LCOV (`.lcov`, `.info`) or Cobertura
-  (`.xml`).
+  and `coverage`, paths relative to the stage's working directory. Each is a
+  path, or a list of paths for a stage that runs more than one test runner; a
+  list is not empty and holds no empty or repeated path. All test stages write
+  one coverage format, LCOV (`.lcov`, `.info`) or Cobertura (`.xml`), also
+  each item of a list.
 - `coverage` and `vulns` are built in: they take settings, not commands.
   `coverage` sets `changed_lines` and `floor` (percentages, 0 to 100) and
   `exclude` (globs, may be empty). The `exclude` globs match a file's path
@@ -304,14 +306,18 @@ ci-cd: coverage: changed lines 69% (threshold 70%), total 80% (floor 62%)
 ```
 
 The JSON reports stay in the reports directory as `coverage/changed.json`,
-`coverage/total.json` and `coverage/total-<stage>.json`. A quarantined test's
+`coverage/total.json` and `coverage/total-<stage>.json`, or
+`coverage/total-<stage>-<n>.json` for item `n` of a list. A quarantined test's
 coverage counts.
 
 ### Reports and the gate result
 
 After a test stage (`unit`, `integration`, `e2e`), `gate` copies its reports
 into the reports directory: `<stage>/junit.xml`, and `<stage>/coverage.lcov`
-(LCOV) or `<stage>/coverage.xml` (Cobertura). Before the stage runs, `gate`
+(LCOV) or `<stage>/coverage.xml` (Cobertura). Item `n` (from 1) of a list is
+collected as `<stage>/junit-<n>.xml`, and `<stage>/coverage-<n>.lcov` or
+`<stage>/coverage-<n>.xml`. The quarantine rule and the flakes read the
+testcases of all the stage's JUnit reports. Before the stage runs, `gate`
 deletes the report files the stage declares, so a report from an earlier run
 never counts. A test stage whose commands pass but whose report is missing
 fails. A failed test stage keeps the reports it wrote.
@@ -425,7 +431,8 @@ opens no bug.
   The rerun decides the stage, again with the quarantine rule. A stage that
   fails in another way gets no rerun: for example, its commands pass but a
   report is missing, or a required tool or environment variable is missing.
-  The first run's report stays as `<stage>/junit.first.xml`. Each test that
+  The first run's JUnit report stays as `<stage>/junit.first.xml`, or as
+  `<stage>/junit-<n>.first.xml` for item `n` of a list. Each test that
   failed in the first run and passed in the rerun is a flake: it goes in
   `gate.json` `flakes` with its stage. When two testcases share one test ID,
   the ID is no flake while one of them still fails in the rerun. A quarantined test is never a flake,
