@@ -289,7 +289,7 @@ this run, and fails when there is none. It runs `diff-cover` each time with
    the fast check.
 2. The total: `--compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904`
    (git's empty tree) and `--diff-range-notation=..`.
-3. With more than one report, the total again for each report on its own.
+3. The total again for each report on its own, also when there is only one.
 
 Each figure is lines covered over lines counted, times 100, from
 `total_num_lines` and `total_num_violations` of the JSON report. The
