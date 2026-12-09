@@ -2,8 +2,6 @@
 
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 default_stages: [pre-commit]
-# Keeps every hook off this fixture: it is invalid JSON on purpose, and file-hygiene rejects it.
-# Other prettier runs read .prettierignore.
 exclude: ^tests/fixtures/generic-command/malformed\.json$ # invalid JSON on purpose (validation fixture)
 repos:
   # ── Shared Roost baseline (vendored, repo: local) ──
@@ -16,6 +14,7 @@ repos:
         exclude: ^\.rrepo-shared/
         stages: [pre-commit]
         pass_filenames: false
+        always_run: true
       - id: ruff
         name: ruff check (shared-config)
         entry: .rrepo-shared/bin/run-ruff
@@ -34,7 +33,7 @@ repos:
         stages: [pre-commit]
       - id: prettier
         name: prettier (shared-config)
-        entry: prettier --config .rrepo-shared/prettier.config.js --ignore-unknown --write
+        entry: prettier --config .rrepo-shared/prettier.config.cjs --ignore-unknown --write
         language: node
         types_or: [javascript, jsx, ts, tsx, css, scss, json, yaml, markdown, html]
         additional_dependencies: [prettier@3.9.10]
@@ -44,12 +43,44 @@ repos:
         name: file hygiene (shared-config)
         entry: .rrepo-shared/bin/run-file-hygiene
         language: script
-        types: [file]
+        types_or:
+          - javascript
+          - jsx
+          - ts
+          - tsx
+          - json
+          - markdown
+          - html
+          - python
+          - pyi
+          - shell
+          - xml
+          - svg
+          - plain-text
+          - css
+          - scss
+          - yaml
+          - toml
+          - dockerfile
+          - gitignore
+          - gitattributes
+          - editorconfig
+          - prettierignore
+          - dotenv
+          - gitmodules
         exclude: ^\.rrepo-shared/
         stages: [pre-commit]
+      - id: large-files
+        name: large files (shared-config)
+        entry: .rrepo-shared/bin/run-file-hygiene --size-only
+        language: script
+        exclude: ^\.rrepo-shared/
+        stages: [pre-commit]
+        pass_filenames: false
+        always_run: true
       - id: commitlint
         name: commitlint (shared-config)
-        entry: commitlint --config .rrepo-shared/commitlint.config.js --edit
+        entry: commitlint --config .rrepo-shared/commitlint.config.cjs --edit
         language: node
         additional_dependencies: ['@commitlint/cli@21.2.4', '@commitlint/config-conventional@21.2.4']
         exclude: ^\.rrepo-shared/
@@ -60,7 +91,7 @@ repos:
     hooks:
       - id: test-gate
         name: test gate (local pre-push gate)
-        entry: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE sh tests/run.sh
+        entry: sh -c 'vars=$(git rev-parse --local-env-vars) || exit; unset $vars; exec "$@"' test-gate env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE sh tests/run.sh
         language: system
         stages: [pre-push]
         always_run: true
