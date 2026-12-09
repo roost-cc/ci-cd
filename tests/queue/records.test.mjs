@@ -3,7 +3,14 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
-import { publishPending, rejectedRecord, writeJsonAtomic, writeRecord } from '../../lib/queue/records.mjs';
+import {
+  gateVerdict,
+  publishPending,
+  readGate,
+  rejectedRecord,
+  writeJsonAtomic,
+  writeRecord,
+} from '../../lib/queue/records.mjs';
 import { JOB_ID, validateQueueRecord, validateQueueRequest } from '../../lib/schemas.mjs';
 import { createRemotes } from './helpers.mjs';
 
@@ -42,6 +49,33 @@ test('a record whose gate.json fails the gate schema fails', async () => {
   delete record.repos[0].gate.stages;
   assert.match((await validateQueueRecord(record)).join('\n'), /^repos\[0\]\.gate\.stages: is required/m);
 });
+
+// Each kind of gate.json the gate can leave: how to make it, and the error it gives (null: it passes).
+const GATE_FILES = {
+  missing: { make: async () => {}, error: /^alpha: the gate wrote no gate\.json$/ },
+  'a directory': { make: (path) => mkdir(path), error: /^alpha: could not read gate\.json: EISDIR/ },
+  'not JSON': { make: (path) => writeFile(path, '{'), error: /^alpha: gate\.json is not JSON: / },
+  'not a gate result': {
+    make: (path) => writeFile(path, '{"schema":"ci-cd-gate/v1"}'),
+    error: /^alpha: gate\.json is not a gate result: /,
+  },
+  valid: { make: (path) => writeFile(path, JSON.stringify(EXAMPLE.repos[0].gate)), error: null },
+};
+
+for (const [kind, { make, error }] of Object.entries(GATE_FILES)) {
+  test(`a gate.json that is ${kind} gives the job's verdict ${error ? 'error' : 'pass'}, and readGate does not throw`, async () => {
+    const dir = join(setup.dir, 'gates', kind.replaceAll(' ', '-'));
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, 'gate.json');
+    await make(path);
+    const result = await readGate('alpha', path);
+    const verdict = gateVerdict([result]);
+    if (error) {
+      assert.equal(verdict.verdict, 'error');
+      assert.match(verdict.error, error);
+    } else assert.deepEqual(verdict, { verdict: 'pass', error: null });
+  });
+}
 
 test('a rejected record matches the record schema', async () => {
   const record = rejectedRecord({
