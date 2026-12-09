@@ -47,6 +47,10 @@
 #                two reports), which fails and passes with the first report's;
 #                the run that RETRY_DROP names (first or rerun) leaves out
 #                reports/unit.xml
+#   two-runners-blocked
+#                as two-runners, and the first run makes a directory
+#                unit/junit-$RETRY_BLOCK.first.xml in the gate's run directory,
+#                so that report's rename to it fails
 # The node cases write node --test's shape: an absolute file attribute, or
 # $RETRY_FILE when it is set.
 set -eu
@@ -216,5 +220,11 @@ EOF
     node_report "$adds" pass || true
     if [ "$run" = "${RETRY_DROP:?}" ]; then rm reports/unit.xml; fi
     exit 1
+    ;;
+  two-runners-blocked)
+    for dir in .git/ci-cd/gate/*.run-*; do
+      if [ -d "$dir" ]; then mkdir -p "$dir/unit/junit-${RETRY_BLOCK:?}.first.xml"; fi
+    done
+    RETRY_CASE=two-runners sh "$0"
     ;;
 esac

@@ -2755,6 +2755,22 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
   done
   unset RETRY_DROP
+  # second_junit_preserve_failure_keeps_consistent_names: when the rename of a
+  # first-run JUnit report fails, the stage fails with no rerun, and every
+  # report keeps its first-run name. Each row: the item whose rename fails.
+  RETRY_CASE=two-runners-blocked
+  for RETRY_BLOCK in 1 2; do
+    export RETRY_BLOCK
+    rm -f "$RETRY_MARKER"
+    v2_gate two-runners --mode full
+    assert_code 1 "a unit stage whose JUnit report $RETRY_BLOCK cannot be renamed"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.flakes.length === 0"
+    for item in 1 2; do
+      test -f "$two_runner_reports/junit-$item.xml" || fail "junit-$item.xml must keep its first-run name"
+      test ! -f "$two_runner_reports/junit-$item.first.xml" || fail "no junit-$item.first.xml without a rerun"
+    done
+  done
+  unset RETRY_BLOCK
   # one_item_coverage_list_total_name: each coverage report gets its own total
   # file, also when it is the only one. Each row: reports.coverage as JSON, and
   # the name of its total file.
