@@ -42,6 +42,11 @@
 #   two-runners  as flaky, and a second runner writes reports/browser.lcov and
 #                reports/browser.xml, where the quarantined
 #                tests.test_net::test_timeout always fails; exits 1
+#   two-runners-partial
+#                as two-runners, and browser.xml also holds "adds" (one ID in
+#                two reports), which fails and passes with the first report's;
+#                the run that RETRY_DROP names (first or rerun) leaves out
+#                reports/unit.xml
 # The node cases write node --test's shape: an absolute file attribute, or
 # $RETRY_FILE when it is set.
 set -eu
@@ -192,6 +197,24 @@ EOF
       : >"$RETRY_MARKER"
       node_report fail pass || true
     fi
+    exit 1
+    ;;
+  two-runners-partial)
+    printf 'end_of_record\n' >reports/browser.lcov
+    if [ -e "${RETRY_MARKER:?}" ]; then
+      run=rerun adds=pass
+    else
+      : >"$RETRY_MARKER"
+      run=first adds=fail
+    fi
+    {
+      printf '<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n<testsuite name="browser">\n'
+      testcase adds "$adds"
+      printf '<testcase classname="tests.test_net" name="test_timeout"><failure message="timed out">TimeoutError</failure></testcase>\n'
+      printf '</testsuite>\n</testsuites>\n'
+    } >reports/browser.xml
+    node_report "$adds" pass || true
+    if [ "$run" = "${RETRY_DROP:?}" ]; then rm reports/unit.xml; fi
     exit 1
     ;;
 esac

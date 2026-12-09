@@ -2739,6 +2739,22 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   for file in total-unit-1.json total-unit-2.json; do
     assert_file_exists "$(dirname "$RESULT")/coverage/$file"
   done
+  # partial_junit_rerun_does_not_record_flake: a run that leaves out one listed
+  # JUnit report gives no testcases, so the other report's "adds" cannot make a
+  # flake. Each row: the run that leaves out unit.xml, the exit code, the unit
+  # stage's status.
+  RETRY_CASE=two-runners-partial
+  for row in 'first 0 pass' 'rerun 1 fail'; do
+    set -- $row
+    RETRY_DROP=$1
+    export RETRY_DROP
+    rm -f "$RETRY_MARKER"
+    v2_gate two-runners --mode full
+    assert_code "$2" "a unit stage whose $1 run leaves out one of two JUnit reports"
+    assert_json "$RESULT" "r.stages[3].status === '$3' && r.stages[3].reran === true && r.flakes.length === 0"
+    assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests.test_net::test_timeout', bug: 'BUG-8' }])"
+  done
+  unset RETRY_DROP
 
   # An invalid quarantine list fails the run with the schema's message, before any stage.
   printf '{ "version": 1, "tests": [{ "id": "test/math.test.js::adds" }] }\n' >|"$STAGES_DIR/retry/ci/quarantine.json"

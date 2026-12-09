@@ -317,7 +317,8 @@ into the reports directory: `<stage>/junit.xml`, and `<stage>/coverage.lcov`
 (LCOV) or `<stage>/coverage.xml` (Cobertura). Item `n` (from 1) of a list is
 collected as `<stage>/junit-<n>.xml`, and `<stage>/coverage-<n>.lcov` or
 `<stage>/coverage-<n>.xml`. The quarantine rule and the flakes read the
-testcases of all the stage's JUnit reports. Before the stage runs, `gate`
+testcases of all the stage's JUnit reports; a run that leaves out one of them
+gives no testcases, so it records no flake. Before the stage runs, `gate`
 deletes the report files the stage declares, so a report from an earlier run
 never counts. A test stage whose commands pass but whose report is missing
 fails. A failed test stage keeps the reports it wrote.
