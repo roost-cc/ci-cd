@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-queue-record.schema.json",
+  "title": "ci-cd-queue-record/v1: the record of one queue job, <records_dir>/<job-id>.json. The queue writes it once, when the job ends.",
+  "description": "a record holds every property; one that does not apply is null",
+  "type": "object",
+  "required": [
+    "schema",
+    "job",
+    "kind",
+    "verdict",
+    "error",
+    "started",
+    "finished",
+    "image",
+    "reused_from",
+    "repos",
+    "landing",
+    "artifacts"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "ci-cd-queue-record/v1" },
+    "job": { "$ref": "#/$defs/job-id" },
+    "kind": {
+      "title": "The request's kind; null for a rejected request whose copies name no single kind.",
+      "anyOf": [{ "enum": ["test-only", "landing"] }, { "type": "null" }]
+    },
+    "verdict": {
+      "title": "pass: every repo's gate passed. fail: a gate failed, or a merge conflicted. error: the run could not finish. rejected: the request is not valid.",
+      "enum": ["pass", "fail", "error", "rejected"]
+    },
+    "error": {
+      "title": "Why the job did not pass when no gate says why: the conflict, the run error or the reason of a rejection; null otherwise.",
+      "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+    },
+    "started": {
+      "title": "When the job started; for a rejected request, when the queue first saw it.",
+      "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/time"
+    },
+    "finished": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/time" },
+    "image": {
+      "title": "The job image the gates ran in; null when no gate ran.",
+      "anyOf": [{ "type": "string", "pattern": "^\\S+@sha256:[0-9a-f]{64}$" }, { "type": "null" }]
+    },
+    "reused_from": {
+      "title": "The earlier job whose passing record this job reuses; null when the job ran its own gates.",
+      "anyOf": [{ "$ref": "#/$defs/job-id" }, { "type": "null" }]
+    },
+    "repos": {
+      "title": "One entry per repo of the job, in the request's order; for a rejected request, the repos where the queue saw it.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/repo" }
+    },
+    "landing": {
+      "title": "The landing of a landing job; null for a test-only job and for a job that did not reach its landing.",
+      "anyOf": [{ "$ref": "#/$defs/landing" }, { "type": "null" }]
+    },
+    "artifacts": {
+      "title": "The directory that holds the job's logs and reports; null when no VM ran.",
+      "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+    }
+  },
+  "$defs": {
+    "job-id": {
+      "title": "A job ID: a ULID in its canonical form, 26 characters of Crockford's base 32 in upper case.",
+      "type": "string",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "sha": {
+      "anyOf": [{ "type": "string", "pattern": "^[0-9a-f]{40}$" }, { "type": "null" }]
+    },
+    "repo": {
+      "description": "a repo entry holds name, requested, base, candidate, tree and gate",
+      "type": "object",
+      "required": ["name", "requested", "base", "candidate", "tree", "gate"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "requested": {
+          "title": "The commit the request names; null when the ref names no commit.",
+          "$ref": "#/$defs/sha"
+        },
+        "base": { "title": "The main that the candidate was built on.", "$ref": "#/$defs/sha" },
+        "candidate": { "title": "The merge result that the gate ran on.", "$ref": "#/$defs/sha" },
+        "tree": { "title": "The candidate's tree.", "$ref": "#/$defs/sha" },
+        "gate": {
+          "title": "The repo's whole gate.json; null when its gate did not run.",
+          "anyOf": [{ "$ref": "https://example.invalid/ci-cd-gate.schema.json" }, { "type": "null" }]
+        }
+      }
+    },
+    "landing": {
+      "description": "a landing holds state and steps",
+      "type": "object",
+      "required": ["state", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["landed", "stopped"] },
+        "steps": {
+          "title": "One step per repo, in the request's order, as the landing journal holds them.",
+          "type": "array",
+          "items": {
+            "description": "a landing step holds repo, old_main, new and state",
+            "type": "object",
+            "required": ["repo", "old_main", "new", "state"],
+            "additionalProperties": false,
+            "properties": {
+              "repo": { "type": "string", "minLength": 1 },
+              "old_main": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "new": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+              "state": { "enum": ["pending", "pushed"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}

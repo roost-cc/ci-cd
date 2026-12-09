@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-queue-request.schema.json",
+  "title": "A queue request: the message of the annotated tag at refs/queue/<job-id>, the same in every repo of the set.",
+  "description": "a queue request holds kind and repos, and nothing else",
+  "type": "object",
+  "required": ["kind", "repos"],
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "title": "test-only runs the gate on the merge results; landing also moves each repo's main to its merge result after a pass.",
+      "enum": ["test-only", "landing"]
+    },
+    "repos": {
+      "title": "The repos of the set, by their names in the queue's config, in the order the job runs and lands them.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}
