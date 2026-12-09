@@ -136,7 +136,7 @@
           "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
         },
         "timeout_minutes": {
-          "title": "How long a job may run before the queue destroys its VM.",
+          "title": "How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.",
           "$ref": "#/$defs/timer_minutes",
           "type": "integer",
           "minimum": 1

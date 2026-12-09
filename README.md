@@ -1330,8 +1330,9 @@ and names the oldest such job in `reused_from`.
    `<artifacts_dir>/<job-id>/<repo>/gate/gate.json`.
 
 A job that runs past `job.timeout_minutes` loses its VM and gets verdict
-`error`. So does a job whose VM the provider cannot make, or whose bundle or
-clone fails on the VM.
+`error`. The limit runs from the job's wait for a free VM slot, so a job that
+gets no VM within it also gets verdict `error`. So does a job whose VM the
+provider cannot make, or whose bundle or clone fails on the VM.
 
 ### The record
 
@@ -1457,7 +1458,7 @@ stops at start and prints one line per error, with the key's path.
 | `push.backoff_seconds`    | The time between two attempts of a push.                                                                                                                                                                       |
 | `job.image`               | The OCI job image, pinned by digest (`<name>@sha256:<64 hex>`), so the record names the exact image.                                                                                                           |
 | `job.size`                | The VM size that the queue asks the provider for. The provider's settings define the sizes.                                                                                                                    |
-| `job.timeout_minutes`     | How long a job may run before the queue destroys its VM.                                                                                                                                                       |
+| `job.timeout_minutes`     | How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.                                                                                                    |
 | `provider.kind`           | The VM provider. No kind is built in yet: the queue stops at start on any kind, and names the known kinds.                                                                                                     |
 | `provider.settings`       | The path of the provider's settings file, which the provider reads and checks.                                                                                                                                 |
 

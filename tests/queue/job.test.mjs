@@ -216,9 +216,31 @@ test('a VM create that runs past job.timeout_minutes gives verdict error, and it
   const timeout = 0.0005;
   const value = await runPrepared(provider, { timeout });
   assert.equal(value.verdict, 'error');
-  assert.equal(value.error, `the job ran past job.timeout_minutes (${timeout})`);
+  assert.equal(value.error, noVmText(timeout));
   release();
   await noVms(provider);
+});
+
+// The error of a job that got no VM within its time limit.
+function noVmText(timeout) {
+  return `no VM was ready within job.timeout_minutes (${timeout}): no VM slot was free, or the VM create did not end`;
+}
+
+test('a job that waits for a slot past its limit gets an error text that names the wait', async () => {
+  const id = jobId(1);
+  pushBoth(id);
+  // The only slot goes to a leaked VM that the sweep cannot destroy.
+  const provider = createFakeProvider({ maxVms: 1, leaked: ['old-1'] });
+  provider.destroy = async () => {
+    throw new Error('the provider is down');
+  };
+  // 300 ms.
+  const timeout = 0.005;
+  await setup.pollOnce({ job: { ...setup.config.job, timeout_minutes: timeout } }, provider);
+  const value = await record(id);
+  assert.equal(value.verdict, 'error');
+  assert.equal(value.error, noVmText(timeout));
+  assert.equal(jobCalls(provider).filter(([name]) => name === 'create').length, 0);
 });
 
 // Each point of a job's life where a stop can arrive. `arm(provider, stop)` makes the stop happen there.
