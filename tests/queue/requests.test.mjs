@@ -27,6 +27,43 @@ async function reader(lines = []) {
   return requests;
 }
 
+/**
+ * A request reader whose git fails the first command named `failing` (its
+ * first argument), as a read error does: exit 128.
+ */
+async function failingReader(failing, lines) {
+  const real = createGit({ credentialHelper: setup.config.git.credential_helper, timeoutMs: 30_000 });
+  let failed = false;
+  const flaky = async (args, options) => {
+    if (!failed && args[0] === failing) {
+      failed = true;
+      return { ok: false, code: 128, timedOut: false, stdout: '', stderr: 'fatal: I/O failure' };
+    }
+    return real(args, options);
+  };
+  const requests = createRequests({ config: setup.config, git: flaky, log: (line) => lines.push(line) });
+  await requests.prepare();
+  return requests;
+}
+
+for (const failing of ['fetch', 'rev-parse', 'cat-file', 'for-each-ref']) {
+  test(`a failed git ${failing} while reading a request holds it for the next poll, with no record`, async () => {
+    const id = jobId(1);
+    setup.pushRequest('alpha', id, BOTH);
+    setup.pushRequest('beta', id, BOTH);
+    const lines = [];
+    const requests = await failingReader(failing, lines);
+    const { requests: listed, unlisted } = await requests.list();
+    assert.deepEqual(await requests.check(id, listed.get(id), unlisted), { held: true });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], new RegExp(`^could not .* refs/queue/${id} of alpha; the next poll tries again: fatal: I/O failure$`));
+    assert.deepEqual(await setup.recordFiles(), []);
+    assert.deepEqual(setup.queueRefs('alpha'), [id]);
+    // The next read succeeds.
+    assert.ok('job' in (await requests.check(id, listed.get(id), unlisted)));
+  });
+}
+
 /** The rejected record of `id`, checked against the schema, and whether its refs are gone. */
 async function rejected(id) {
   const record = await setup.record(id);
