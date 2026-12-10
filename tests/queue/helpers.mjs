@@ -19,6 +19,14 @@ export function git(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
+// The audit's line at a queue's first start, one per repo.
+const AUDIT_START = /^audit: [^ ]+: starts at [0-9a-f]{40}$/;
+
+/** The log lines of a poll, without the audit's first-start lines. */
+export function withoutAuditStarts(lines) {
+  return lines.filter((line) => !AUDIT_START.test(line));
+}
+
 /** The job ID number `n`: a ULID, so that IDs sort in the order of `n`. */
 export function jobId(n) {
   return `01JF${String(n).padStart(22, '0')}`;

@@ -471,7 +471,12 @@ bin/ci run test --config .ci-cd.json --target ci --platform linux/amd64
 bin/ci gate --config .ci-cd.json --target local --platform linux/amd64
 bin/ci check HEAD --target local --platform linux/amd64
 bin/ci vulns --working-directory . --fail-on high
+bin/ci queue serve --config queue.json
+bin/ci queue repro --config queue.json records/<job-id>.json
 ```
+
+`queue serve` and `queue repro` are the gate queue and the run of a recorded
+job; see [Queue](#queue) and [Reproducing a job](#reproducing-a-job).
 
 `gate` is the pre-push gate entry point. It runs the fast subset of the
 lifecycle — `lint`, `typecheck`, and `test`, in that order — restricted to the
@@ -1235,12 +1240,18 @@ can provide them without the core runner knowing which system invoked it.
 
 ```sh
 bin/ci queue serve --config <path> [--once]
+bin/ci queue repro --config <path> [--vm] <record>
 ```
 
+`queue repro` runs a recorded job again; see
+[Reproducing a job](#reproducing-a-job).
+
 `queue serve` starts the gate queue: a service that tests each change on its
-merge result before it lands. At each poll it reads the queue requests, rejects
-the invalid ones, and runs each complete request as a job. A landing job that
-passes moves each repo's `main` to its candidate (see [Landing](#landing)).
+merge result before it lands. At each poll it audits each repo's `main` and
+sends an `audit` request for each new commit that no record covers (see
+[Audit](#audit)). Then it reads the queue requests, rejects the invalid ones,
+and runs each complete request as a job. A landing job that passes moves each
+repo's `main` to its candidate (see [Landing](#landing)).
 Without `--once` it polls every `poll_seconds` until `SIGINT` or `SIGTERM`.
 With `--once` it runs one poll, waits for the jobs it started, and exits 0. On
 `SIGINT` or `SIGTERM` it stops polling, destroys the VMs of the running jobs and
@@ -1259,8 +1270,15 @@ and its message is the request as JSON, the same in every repo:
 { "kind": "test-only", "repos": ["ci-cd", "shared-config"] }
 ```
 
-`kind` is `test-only` or `landing`, and `repos` names the repos of the set by
-their names in the queue config, in the order the job runs them.
+`kind` is `test-only`, `landing`, `audit` or `repro`, and `repos` names the
+repos of the set by their names in the queue config, in the order the job runs
+them. A `test-only` job tests the candidates, and a `landing` job also lands
+them. An `audit` job tests a commit that `main` already contains, as it is, and
+lands nothing; the queue's audit sends these requests, and a client may too. A
+`repro` request also holds `reproduces`, the job ID of a recorded job, and only
+a `repro` request holds it. A `repro` job runs that job again on a new VM and
+lands nothing; `queue repro --vm` sends these requests (see
+[Reproducing a job](#reproducing-a-job)).
 [`schema/ci-cd-queue-request.schema.json`](schema/ci-cd-queue-request.schema.json)
 checks the message. A client pushes its branches, then pushes the tag to each
 repo of the set:
@@ -1297,11 +1315,15 @@ delete its refs.
 
 Complete requests start as jobs in job-ID order, one per free VM of the
 provider; the others wait for a later poll. Only one landing job runs at a
-time: a later landing job waits for it, and test-only jobs run beside it.
+time: a later landing job waits for it, and test-only, audit and repro jobs run
+beside it.
 
 **The candidate.** For each repo of the job, the queue fetches `main` into the
-repo's bare clone. If `main` is an ancestor of the requested commit, the
-candidate is that commit, and landing it is a fast forward. Otherwise the queue
+repo's bare clone. For an `audit` job, the candidate is the requested commit.
+Otherwise, if `main` already contains the requested commit, the candidate is
+`main` itself, and landing it pushes nothing. If `main` is an ancestor of the
+requested commit, the candidate is that commit, and landing it is a fast
+forward. Otherwise the queue
 makes a merge commit without a worktree: `git merge-tree --write-tree` gives
 the tree (git 2.38 or later), and `git commit-tree` makes a commit whose
 parents are `main` and the requested commit, as `ci-cd queue
@@ -1316,21 +1338,37 @@ candidate tree). If a record in `records_dir` has verdict `pass` and the same
 key, the job starts no VM: its record copies the earlier record's `gate.json`s
 and names the oldest such job in `reused_from`.
 
+**A repro job.** A `repro` job builds no candidate and reuses no pass. The
+queue reads the record of the job that `reproduces` names from `records_dir`.
+Its candidates are that record's repos, and its image is that record's
+`image`, not `job.image`. In each repo's bare clone,
+`refs/candidates/<reproduced job>` must still name the recorded candidate, with
+the recorded `tree`; the queue copies it to `refs/candidates/<job-id>`. The job
+ends with verdict `error`, and `error` says which, when the record is missing,
+is not JSON or is not a queue record, when its `job` is not the reproduced job,
+when it ran no gate, when the request's repos or commits are not the record's,
+or when a candidate ref is gone, names another commit or has another tree. A
+`repro` job lands nothing, even when the reproduced job was a landing.
+
 **The run.** One VM runs the whole job:
 
 1. The queue asks the provider for a VM of `job.size`.
-2. For each repo, it streams `git bundle create - refs/candidates/<job-id> main`
+2. For each repo, it streams `git bundle create - refs/candidates/<job-id> main <base>`
    into `cat > /work/<repo>.bundle` on the VM, then runs
-   `git clone -q /work/<repo>.bundle /work/<repo> && git -C /work/<repo> checkout -q <candidate>`.
+   `git clone -q /work/<repo>.bundle /work/<repo> && git -C /work/<repo> checkout -q <candidate> && git -C /work/<repo> update-ref refs/remotes/origin/main <base>`.
    The bundle carries `main`'s whole history, which the gate's base lookup
-   needs, and the VM needs no access to the forge. All the candidates sit side
+   needs, and the `base`, which a rewritten `main` may no longer contain. The
+   VM needs no access to the forge. The clone's `origin/main` is
+   the repo's `base`, the `main` the candidate was built on; for a `repro` job,
+   the recorded `base`, so the coverage stage measures the same changed lines. All the candidates sit side
    by side under `/work`, so one repo's tests can reach another repo of the set
    by a relative path. The machine image provides `/work`.
-3. For each repo, in `repos` order, it runs the gate in the job image; the
-   output goes to `<artifacts_dir>/<job-id>/<repo>.log`:
+3. For each repo, in `repos` order, it runs the gate in the job image
+   `<image>`: `job.image`, or for a `repro` job the reproduced record's
+   `image`. The output goes to `<artifacts_dir>/<job-id>/<repo>.log`:
 
    ```sh
-   docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/<repo> -e CI_ARTIFACTS_DIR=/artifacts/<repo> <job.image> ci gate --mode full
+   docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/<repo> -e CI_ARTIFACTS_DIR=/artifacts/<repo> <image> ci gate --mode full
    ```
 
 4. It collects `/artifacts` into `<artifacts_dir>/<job-id>`, and destroys the
@@ -1361,6 +1399,7 @@ record. Every property is always present, `null` when it does not apply:
   "finished": "2026-12-08T09:06:00.000Z",
   "image": "registry.example/ci-job@sha256:<64 hex>",
   "reused_from": null,
+  "reproduces": null,
   "repos": [
     {
       "name": "ci-cd",
@@ -1386,10 +1425,17 @@ record. Every property is always present, `null` when it does not apply:
   where the queue saw the request, with only `requested` set.
 - `gate` is the repo's whole `gate.json` (see
   [Reports and the gate result](#reports-and-the-gate-result)).
-- `landing` is `null` for a test-only job and for a landing job that did not
-  pass. For a landing job that passed, it is
-  `{ "state": "landed" | "stopped", "steps": [...] }`, with the steps of the
-  landing journal (see [Landing](#landing)).
+- `reproduces` is the job ID that a `repro` job ran again, and `null` for every
+  other kind.
+- `landing` is `null` for a test-only, audit or repro job and for a landing job that
+  landed nothing. Otherwise it is
+  `{ "state": "landed" | "partial", "steps": [...] }`, with the steps of the
+  landing journal (see [Landing](#landing)). A step's `state` is `pending`,
+  `pushed` or `refused`. `landed`: every step that the job needed is pushed;
+  a record with a `refused` step and `landed` state rolled forward. `partial`:
+  a lease refused a push after a step was pushed, and the job's test again did
+  not pass. Its verdict (`fail` or `error`) is that test's, and the pushed steps
+  stay on `main`.
 
 ### Landing
 
@@ -1399,10 +1445,11 @@ the job's refs.
 
 1. Before the first push, the queue writes the landing journal,
    `<work_dir>/journal/<job-id>.json`: the job's record so far, and one step per
-   repo in `repos` order, `{ "repo", "old_main", "new", "state": "pending" }`.
-   `old_main` is the `main` the job tested, and `new` is the candidate. The
-   queue rewrites the journal after each step, to a temporary file that it then
-   renames.
+   repo whose candidate is not its `main`, in `repos` order,
+   `{ "repo", "old_main", "new", "state": "pending" }`. `old_main` is the `main`
+   the job tested, and `new` is the candidate. A landing with no step lands at
+   once, with `landing.steps` empty. The queue rewrites the journal after each
+   step, to a temporary file that it then renames.
 2. For each pending step, the queue checks with `git ls-remote` whether the
    remote `main` already is `new`; if it is, the step is `pushed`. Otherwise it
    runs:
@@ -1417,19 +1464,74 @@ the job's refs.
    push. The queue tries a transient failure again, up to `push.attempts` times,
    `push.backoff_seconds` apart. If every attempt fails, the journal stays as it
    is, and the next poll goes on from it.
-4. If a lease is refused before any step is pushed, nothing landed: the queue
-   removes the journal, and the next poll tests the job again on the new
-   `main`. The job keeps its place in the queue.
-5. If a lease is refused after a step is pushed, the landing has **stopped**.
-   The record's `landing.state` is `stopped`. The queue publishes the record,
-   keeps the journal and the job's refs, and lands no other job until someone
-   removes the journal. It logs the journal's path at each poll.
-6. When every step is pushed, the record's `landing.state` is `landed`, and the
-   queue removes the journal.
+4. If a lease is refused, before or after an earlier step was pushed, the
+   queue rolls the landing forward. It sets the step's `state` to `refused`,
+   drops the pending steps after it, rewrites the journal, and keeps the job's
+   refs. The journal now waits for the job's test again. The queue logs
+   `job <id>: <repo>: the lease refused the push: main moved since the job tested it; the queue tests the job again on the new main before any other landing`.
+5. At the next poll, the queue tests the job again: it builds the candidates of
+   every repo of the job on the new `main`, one job at a time, and runs the job.
+   A repo that landed already has `main` as its candidate. The job keeps its ID
+   and its refs.
+   - If the test passes, or reuses a pass, the queue writes a new journal: the
+     old journal's steps, then one pending step for each repo whose candidate is
+     not its `main`. It lands that journal as in items 2 and 3.
+   - Any other end (a merge conflict, `fail` or `error`) writes the record of
+     that test. If a step was pushed, `landing` is
+     `{ "state": "partial", "steps": [...] }` with the journal's steps;
+     otherwise `landing` is `null`, because nothing landed. Nothing is
+     reverted.
+6. When every step is pushed, the record's `landing.state` is `landed`.
+
+A landing that ends writes the job's record, then removes the journal, then
+deletes the job's refs. A lease refused again during a roll-forward starts
+another test; there is no limit.
 
 At each poll, and so at each start, the queue reads every journal before it
-starts any new landing, and goes on from the first pending step of a landing
-that has not ended.
+starts any new landing. A journal whose job has no record holds the landing
+slot: no other landing job starts while one exists, and test-only, audit and
+repro jobs run beside it. The queue goes on from the first such journal: it tests
+the job again if the journal waits for that, and otherwise pushes its first
+pending step. A queue that stops during the test keeps the journal, and the
+next start tests the job again.
+
+### Audit
+
+A commit can reach `main` without the queue: a push with `--no-verify`, an
+override, or a push of several refs that the hook does not see. Such a commit
+has no record. At each poll, after it goes on from the landing journals and
+before it reads the requests, the queue audits each repo's `main`. The file
+`<work_dir>/audit/<repo>.json`, `{ "main": "<commit>" }`, holds the `main` that
+the audit last listed.
+
+1. The queue fetches `main` into the repo's bare clone.
+2. If the repo has no audit file, the queue writes the fetched `main` to it,
+   logs `audit: <repo>: starts at <commit>`, and queues nothing. So the first
+   start never audits the history from before the queue.
+3. If the file holds the fetched `main`, nothing reached `main`.
+4. Otherwise the queue lists `git rev-list --reverse <last>..<main>`. If the
+   clone no longer has `<last>`, because `main` was rewritten, the queue logs
+   `audit: <repo>: cannot read <last>; the audit starts again at <main>` and
+   writes the fetched `main`.
+5. A listed commit is covered when a landing brought it in: it is in
+   `git rev-list <old_main>..<new>` of a landing step of that repo, in a landing
+   journal or a record. A journal counts, so a landing that has not ended is
+   covered. A commit is also covered when a record with verdict `pass` or `fail`
+   names it as that repo's `candidate`. A `rejected` or `error` record tested
+   nothing, and covers nothing.
+6. For each commit that is not covered, oldest first, the queue sends an
+   `audit` request for that repo: an annotated tag on the commit, pushed to
+   `refs/queue/<new job ID>`. It logs
+   `audit: <repo> <commit> has no record; queued job <job-id>`. From there, the
+   job runs as any request does, and its record is the list entry of the commit.
+7. When every request of the repo is pushed, the queue writes the fetched
+   `main` to the file. If a push fails, the queue keeps the file, and the next
+   poll lists the same commits again. A commit whose request was already pushed
+   then gets a second request, and the second job reuses the first one's pass.
+
+A git failure in one repo logs a line that ends `; the next poll tries again`,
+and the audit goes on to the next repo. An audit job that ends with verdict
+`error` is not queued again: its commit is under the audit file's `main`.
 
 ### Publishing
 
@@ -1443,6 +1545,81 @@ give the same result when it runs twice on the same record. After the record is
 written, the queue deletes the job's refs; if a delete fails, the next poll
 tries again.
 
+### Retention
+
+At each poll, after it publishes the records that wait for it, the queue lists
+`artifacts_dir`. For each entry whose name is a job ID and whose job has a
+record, it removes `<artifacts_dir>/<job-id>` once
+`artifacts_retention_days.pass` days (verdict `pass`) or
+`artifacts_retention_days.fail` days (any other verdict) have passed since the
+record's `finished`. It logs
+`job <id>: removed its artifacts, <n> days after the job finished`. The queue
+never removes a record, and the record keeps its `artifacts` path. A directory
+whose job has no record belongs to a job that runs or will run again, and
+stays. An entry whose name is not a job ID stays.
+
+### Reproducing a job
+
+```sh
+bin/ci queue repro --config <path> [--vm] <record>
+```
+
+`queue repro` runs a recorded job again on the machine where it runs, with the
+record's image, on a checkout of each repo whose tree is the record's `tree`.
+`<record>` is the path of a job record: the queue's copy or the published one.
+The machine needs `git`, `docker` and read access to the config's repo URLs.
+
+1. It checks the record against `schema/ci-cd-queue-record.schema.json`. If a
+   repo's `base`, `requested`, `candidate` or `tree` is `null`, the record has
+   no `image`, it has no repos, or no repo has a `gate`, the job ran no gate (a
+   rejected request, a merge conflict, or a run that ended before any gate
+   result), and the command stops and says so.
+2. It makes a run directory, `<tmpdir>/ci-cd-repro-<job-id>-XXXXXX`, and prints
+   it.
+3. For each repo, it fetches `base` and `requested` by commit ID into a bare
+   clone, `<run>/repos/<name>.git`. It rebuilds the candidate from the record:
+   `requested` or `base` when the record's `candidate` is one of them, and
+   otherwise the merge of the two, made by the queue's own merge code. If the
+   rebuilt tree is not the record's `tree`, the command stops and names the
+   repo. A rebuilt merge commit has another commit ID than the queue's, because
+   its date differs; the tree is what the gate tests.
+4. It sets the bare clone's `main` to `base`, clones it into
+   `<run>/work/<name>` and checks out the candidate, so the gate's base lookup
+   finds the recorded `base` as `origin/main`, as on the queue's VM.
+5. For each repo, in `repos` order, it runs the queue's own gate command,
+   `docker run … <image> ci gate --mode full`, with `<run>/work` and
+   `<run>/artifacts` as the host directories. The output goes to the terminal
+   and to `<run>/artifacts/<name>.log`.
+6. It reads each repo's `gate.json` as the queue does, prints
+   `job <id>: the repro's verdict is <verdict>; artifacts in <run>/artifacts`,
+   and exits 0 for `pass` and 1 otherwise.
+
+The command keeps the run directory; remove it when you are done with it.
+
+With `--vm`, the queue runs the job again on a new VM, as a `repro` job (see
+[Candidates and the job run](#candidates-and-the-job-run)). Only the queue
+makes VMs: its sweep destroys any other. The machine needs `git` and write
+access to the config's repo URLs.
+
+1. It checks the record as in item 1 above.
+2. For each repo, it fetches `requested` by commit ID into a bare clone in a
+   temporary directory, and sends the request: an annotated tag on `requested`,
+   pushed to `refs/queue/<new job ID>`, whose message is
+   `{"kind":"repro","repos":[...],"reproduces":"<job-id>"}`.
+3. It removes the temporary directory, prints
+   `queued repro job <new job ID> of job <job-id>`, and exits 0.
+
+If a fetch, a tag or a push fails after the first send started, the error names
+the new job ID, the repos that got the request, and the repo whose send failed.
+A push can succeed before git reports a failure, so that repo may hold the
+request too. If the request is in every repo, the queue runs the job. If not,
+the queue rejects the incomplete request after `request_timeout_minutes` and
+deletes its refs. Before you run the command again, look for
+`refs/queue/<new job ID>` in each repo: a second command sends a second request.
+
+The result comes back as the new job's record, through the queue's
+`publish_command`. Its `kind` is `repro`, and its `reproduces` names the job.
+
 ### The queue config
 
 The config is a JSON file, checked against
@@ -1450,25 +1627,27 @@ The config is a JSON file, checked against
 required, and no key has a default. If a key is missing or wrong, the queue
 stops at start and prints one line per error, with the key's path.
 
-| Key                       | What it sets                                                                                                                                                                                                   |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema`                  | `ci-cd-queue/v1`.                                                                                                                                                                                              |
-| `repos`                   | The repos the queue serves, by name: `{ "<name>": { "url": "<git URL>" } }`. The name names the repo's bare clone and its directory on the VM.                                                                 |
-| `poll_seconds`            | The time between two polls.                                                                                                                                                                                    |
-| `request_timeout_minutes` | How long the queue holds a request that it has not seen in every repo of its set.                                                                                                                              |
-| `sweep_minutes`           | The time between two leaked-VM sweeps. The queue also sweeps at start.                                                                                                                                         |
-| `work_dir`                | The queue's bare clones and landing journals.                                                                                                                                                                  |
-| `records_dir`             | The queue's records, one file per job.                                                                                                                                                                         |
-| `artifacts_dir`           | The logs and reports that each job collects off its VM.                                                                                                                                                        |
-| `publish_command`         | The command that publishes a record, as an argument list. The queue adds the record's path as the last argument.                                                                                               |
-| `git.credential_helper`   | git's `credential.helper`. Every git command that reaches a remote runs with `-c credential.helper= -c credential.helper=<value>`: the empty value clears any inherited helper. The queue holds no credential. |
-| `push.attempts`           | How many times the queue tries a push that fails for a transient reason.                                                                                                                                       |
-| `push.backoff_seconds`    | The time between two attempts of a push.                                                                                                                                                                       |
-| `job.image`               | The OCI job image, pinned by digest (`<name>@sha256:<64 hex>`), so the record names the exact image.                                                                                                           |
-| `job.size`                | The VM size that the queue asks the provider for. The provider's settings define the sizes.                                                                                                                    |
-| `job.timeout_minutes`     | How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.                                                                                                    |
-| `provider.kind`           | The VM provider. No kind is built in yet: the queue stops at start on any kind, and names the known kinds.                                                                                                     |
-| `provider.settings`       | The path of the provider's settings file, which the provider reads and checks.                                                                                                                                 |
+| Key                             | What it sets                                                                                                                                                                                                   |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`                        | `ci-cd-queue/v1`.                                                                                                                                                                                              |
+| `repos`                         | The repos the queue serves, by name: `{ "<name>": { "url": "<git URL>" } }`. The name names the repo's bare clone and its directory on the VM.                                                                 |
+| `poll_seconds`                  | The time between two polls.                                                                                                                                                                                    |
+| `request_timeout_minutes`       | How long the queue holds a request that it has not seen in every repo of its set.                                                                                                                              |
+| `sweep_minutes`                 | The time between two leaked-VM sweeps. The queue also sweeps at start.                                                                                                                                         |
+| `work_dir`                      | The queue's bare clones, landing journals and audit files.                                                                                                                                                     |
+| `records_dir`                   | The queue's records, one file per job.                                                                                                                                                                         |
+| `artifacts_dir`                 | The logs and reports that each job collects off its VM.                                                                                                                                                        |
+| `artifacts_retention_days.pass` | The days that the queue keeps the artifacts of a job with verdict `pass`, at least 1.                                                                                                                          |
+| `artifacts_retention_days.fail` | The days that the queue keeps the artifacts of a job with any other verdict (`fail` or `error`), at least 1.                                                                                                   |
+| `publish_command`               | The command that publishes a record, as an argument list. The queue adds the record's path as the last argument.                                                                                               |
+| `git.credential_helper`         | git's `credential.helper`. Every git command that reaches a remote runs with `-c credential.helper= -c credential.helper=<value>`: the empty value clears any inherited helper. The queue holds no credential. |
+| `push.attempts`                 | How many times the queue tries a push that fails for a transient reason.                                                                                                                                       |
+| `push.backoff_seconds`          | The time between two attempts of a push.                                                                                                                                                                       |
+| `job.image`                     | The OCI job image, pinned by digest (`<name>@sha256:<64 hex>`), so the record names the exact image.                                                                                                           |
+| `job.size`                      | The VM size that the queue asks the provider for. The provider's settings define the sizes.                                                                                                                    |
+| `job.timeout_minutes`           | How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.                                                                                                    |
+| `provider.kind`                 | The VM provider. No kind is built in yet: the queue stops at start on any kind, and names the known kinds.                                                                                                     |
+| `provider.settings`             | The path of the provider's settings file, which the provider reads and checks.                                                                                                                                 |
 
 ### The provider seam
 

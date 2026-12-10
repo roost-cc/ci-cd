@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
-import { journalPath } from '../../lib/queue/landing.mjs';
+import { journalPath, readJournals } from '../../lib/queue/landing.mjs';
 import { writeJsonAtomic } from '../../lib/queue/records.mjs';
 import { validateQueueRecord } from '../../lib/schemas.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
-import { createRemotes, git, jobId } from './helpers.mjs';
+import { createRemotes, git, jobId, withoutAuditStarts } from './helpers.mjs';
 
 const BOTH = { kind: 'landing', repos: ['alpha', 'beta'] };
 const ALPHA = { kind: 'landing', repos: ['alpha'] };
@@ -131,7 +132,7 @@ test('a push that a remote hook refuses once is tried again and lands', async ()
   const id = jobId(1);
   setup.pushRequest('alpha', id, ALPHA);
   const pushes = setup.hookMain('alpha', { refuse: 1 });
-  const lines = await setup.pollOnce(NO_WAIT);
+  const lines = withoutAuditStarts(await setup.pollOnce(NO_WAIT));
   const value = await record(id);
   assert.equal(pushes().length, 2);
   assert.equal(value.landing.state, 'landed');
@@ -222,67 +223,175 @@ for (const { when, line, refuse, kept } of LANDING_STOPS) {
   });
 }
 
-test('a one-repo landing whose main moved after the test is tested again on the new main and lands', async () => {
+/** The log line of a refused lease of `repo` in the job `id`. */
+const refusedLine = (id, repo) =>
+  `job ${id}: ${repo}: the lease refused the push: main moved since the job tested it; the queue tests the job again on the new main before any other landing`;
+
+/** Each step of a landing as [repo, state]. */
+const states = (steps) => steps.map(({ repo, state }) => [repo, state]);
+
+test('a one-repo landing whose lease is refused keeps its journal, and the next poll tests it again on the new main and lands', async () => {
   const id = jobId(1);
+  const tested = main('alpha');
   setup.pushRequest('alpha', id, ALPHA, { files: { 'a.txt': 'a\n' } });
   const provider = movingMain('alpha');
   const lines = await setup.pollOnce({}, provider);
   assert.equal(await setup.record(id), null);
-  assert.equal(await journal(id), null);
+  assert.deepEqual(states((await journal(id)).steps), [['alpha', 'refused']]);
   assert.deepEqual(setup.queueRefs('alpha'), [id]);
-  assert.match(lines.at(-1), /alpha: the lease refused the push: main moved since the job tested it; nothing landed/);
+  assert.equal(lines.at(-1), refusedLine(id, 'alpha'));
   const moved = main('alpha');
 
-  await setup.pollOnce({}, provider);
+  const again = await setup.pollOnce({}, provider);
   const value = await record(id);
-  assert.equal(provider.calls.filter(([name]) => name === 'create').length, 2);
+  // The commit that moved main skipped the queue, so the audit tests it on a VM of its own.
+  assert.match(again.join('\n'), new RegExp(`^audit: alpha ${moved} has no record; queued job `, 'm'));
+  assert.equal(provider.calls.filter(([name]) => name === 'create').length, 3);
+  assert.equal(value.verdict, 'pass');
   assert.equal(value.repos[0].base, moved);
   assert.equal(value.landing.state, 'landed');
+  assert.deepEqual(
+    value.landing.steps.map(({ repo, old_main, state }) => [repo, old_main, state]),
+    [
+      ['alpha', tested, 'refused'],
+      ['alpha', moved, 'pushed'],
+    ],
+  );
   assert.equal(main('alpha'), value.repos[0].candidate);
+  assert.equal(await journal(id), null);
   assert.deepEqual(setup.queueRefs('alpha'), []);
 });
 
-test('a two-repo landing whose second lease is refused stops, keeps its journal and refs, and holds all landing', async () => {
-  const id = jobId(1);
-  setup.pushRequest('alpha', id, BOTH);
-  setup.pushRequest('beta', id, BOTH);
+/**
+ * Lands the two-repo job `id`, whose beta lease is refused after alpha's push.
+ * @returns {Promise<{ kept: import('../../lib/queue/landing.mjs').Journal, lines: string[] }>}
+ */
+async function refuseBeta(id) {
+  setup.pushRequest('alpha', id, BOTH, { files: { 'a.txt': 'a\n' } });
+  setup.pushRequest('beta', id, BOTH, { files: { 'b.txt': 'b\n' } });
   // beta's main moves after the test; alpha's push lands first.
-  await setup.pollOnce({}, movingMain('beta'));
-  const value = await record(id);
-  const candidate = (name) => value.repos.find((repo) => repo.name === name).candidate;
-  assert.equal(value.landing.state, 'stopped');
-  assert.deepEqual(
-    value.landing.steps.map(({ repo, state }) => [repo, state]),
-    [
-      ['alpha', 'pushed'],
-      ['beta', 'pending'],
-    ],
-  );
-  assert.equal(main('alpha'), candidate('alpha'));
-  assert.notEqual(main('beta'), candidate('beta'));
-  assert.deepEqual(JSON.parse(await readFile(`${setup.publishDir}/${id}.json`, 'utf8')), value);
-  assert.deepEqual((await journal(id)).steps, value.landing.steps);
+  const lines = await setup.pollOnce({}, movingMain('beta'));
+  return { kept: await journal(id), lines };
+}
+
+test('a two-repo landing whose second lease is refused is tested again on the new main, and lands the rest before any other landing', async () => {
+  const id = jobId(1);
+  const tested = main('beta');
+  const { kept, lines } = await refuseBeta(id);
+  assert.equal(await setup.record(id), null);
+  assert.deepEqual(states(kept.steps), [
+    ['alpha', 'pushed'],
+    ['beta', 'refused'],
+  ]);
+  assert.equal(main('alpha'), kept.steps[0].new);
+  assert.equal(kept.steps[1].old_main, tested);
   assert.deepEqual(setup.queueRefs('alpha'), [id]);
   assert.deepEqual(setup.queueRefs('beta'), [id]);
+  assert.equal(lines.at(-1), refusedLine(id, 'beta'));
+  const moved = main('beta');
+  assert.notEqual(moved, tested);
 
-  // Another landing waits, and a later start keeps the stop.
-  const next = jobId(2);
-  setup.pushRequest('alpha', next, ALPHA, { files: { 'n.txt': 'n\n' } });
-  const landed = main('alpha');
-  const lines = await setup.pollOnce();
-  assert.equal(await setup.record(next), null);
-  assert.equal(main('alpha'), landed);
-  assert.deepEqual(setup.queueRefs('alpha'), [id, next]);
-  assert.deepEqual(lines, [
-    `job ${id}: its landing stopped partway; the queue lands nothing until ${journalPath(setup.config, id)} is removed`,
-  ]);
-
-  // Once the journal is removed, the queue deletes the stopped job's refs and lands again.
-  await rm(journalPath(setup.config, id));
+  // While the journal waits, a later landing job waits too, and a test-only job runs.
+  const [later, testOnly] = [jobId(2), jobId(3)];
+  setup.pushRequest('alpha', later, ALPHA, { files: { 'n.txt': 'n\n' } });
+  setup.pushRequest('beta', testOnly, { kind: 'test-only', repos: ['beta'] });
   await setup.pollOnce();
-  assert.equal((await record(next)).landing.state, 'landed');
-  assert.deepEqual(setup.queueRefs('alpha'), []);
+  const value = await record(id);
+  const repo = (name) => value.repos.find((entry) => entry.name === name);
+  assert.equal(value.verdict, 'pass');
+  assert.equal(value.landing.state, 'landed');
+  assert.deepEqual(states(value.landing.steps), [
+    ['alpha', 'pushed'],
+    ['beta', 'refused'],
+    ['beta', 'pushed'],
+  ]);
+  assert.deepEqual(value.landing.steps.slice(0, 2), kept.steps);
+  assert.equal(value.landing.steps[2].old_main, moved);
+  // alpha is tested as it is on main: its candidate is its main.
+  assert.equal(repo('alpha').candidate, repo('alpha').base);
+  assert.equal(repo('alpha').candidate, kept.steps[0].new);
+  assert.equal(repo('beta').base, moved);
+  assert.equal(main('beta'), repo('beta').candidate);
+  assert.equal(await journal(id), null);
+  assert.equal((await record(testOnly)).verdict, 'pass');
+  assert.equal(await setup.record(later), null);
+  assert.deepEqual(setup.queueRefs('alpha'), [later]);
   assert.deepEqual(setup.queueRefs('beta'), []);
+
+  // The next poll lands the later job on the main that the roll-forward left.
+  await setup.pollOnce();
+  const next = await record(later);
+  assert.equal(next.landing.state, 'landed');
+  assert.equal(next.repos[0].base, kept.steps[0].new);
+});
+
+test('a roll-forward whose gate fails keeps what landed, records a partial landing, and the next poll lands the waiting job', async () => {
+  const id = jobId(1);
+  const { kept } = await refuseBeta(id);
+  const moved = main('beta');
+  const later = jobId(2);
+  setup.pushRequest('alpha', later, ALPHA, { files: { 'n.txt': 'n\n' } });
+
+  await setup.pollOnce({}, createFakeProvider({ gates: { beta: 'fail' } }));
+  const value = await record(id);
+  assert.equal(value.verdict, 'fail');
+  assert.deepEqual(value.landing, { state: 'partial', steps: kept.steps });
+  assert.equal(main('alpha'), kept.steps[0].new);
+  assert.equal(main('beta'), moved);
+  assert.equal(await journal(id), null);
+  assert.deepEqual(setup.queueRefs('alpha'), [later]);
+  assert.deepEqual(setup.queueRefs('beta'), []);
+  assert.equal(await setup.record(later), null);
+
+  await setup.pollOnce();
+  assert.equal((await record(later)).landing.state, 'landed');
+});
+
+test('a queue stopped during a roll-forward writes no record and keeps the journal, and the next start lands the job', async () => {
+  const id = jobId(1);
+  const { kept } = await refuseBeta(id);
+  // Only the roll-forward runs alpha's gate: alpha's main moved through the queue.
+  let queue;
+  const provider = createFakeProvider({
+    onGate: (name) => {
+      if (name === 'alpha') queue.stop();
+    },
+  });
+  queue = startQueue({ config: setup.config, provider, log: () => {} });
+  await queue.finished;
+  assert.ok(provider.calls.some(([name, , command]) => name === 'run' && / -w \/work\/alpha /.test(command)));
+  assert.equal(await setup.record(id), null);
+  assert.deepEqual(await journal(id), kept);
+  // The audit job of the commit that moved beta's main also keeps its ref.
+  assert.ok(setup.queueRefs('beta').includes(id));
+
+  await setup.pollOnce();
+  const value = await record(id);
+  assert.equal(value.landing.state, 'landed');
+  assert.deepEqual(states(value.landing.steps), [
+    ['alpha', 'pushed'],
+    ['beta', 'refused'],
+    ['beta', 'pushed'],
+  ]);
+  assert.equal(main('beta'), value.repos[1].candidate);
+});
+
+test('a landing request for a commit that main already contains pushes nothing, and its record says landed with no step', async () => {
+  const id = jobId(1);
+  const requested = setup.pushRequest('alpha', id, ALPHA, { files: { 'a.txt': 'a\n' } });
+  git(['push', '-q', setup.remote('alpha'), `${requested}:refs/heads/main`], join(setup.dir, 'clients', 'alpha'));
+  const contained = setup.advanceMain('alpha', { 'b.txt': 'b\n' });
+  const pushes = setup.hookMain('alpha');
+  await setup.pollOnce();
+  const value = await record(id);
+  assert.equal(value.verdict, 'pass');
+  assert.equal(value.repos[0].base, contained);
+  assert.equal(value.repos[0].candidate, contained);
+  assert.deepEqual(value.landing, { state: 'landed', steps: [] });
+  assert.equal(main('alpha'), contained);
+  assert.equal(pushes().length, 0);
+  assert.equal(await journal(id), null);
+  assert.deepEqual(setup.queueRefs('alpha'), []);
 });
 
 test('a landing job that reuses a passing record starts no VM and lands its own candidates', async () => {
@@ -318,6 +427,13 @@ test('a journal left beside a landed record is removed at the next start', async
   assert.equal(await journal(id), null);
   assert.equal(main('alpha'), landed);
   assert.deepEqual(await setup.record(id), value);
+});
+
+test('a journal that a landing removes while the queue reads the journals is skipped', async () => {
+  // A dangling link is a journal that is listed and then gone when it is read.
+  await mkdir(join(setup.config.work_dir, 'journal'), { recursive: true });
+  await symlink(join(setup.dir, 'gone.json'), journalPath(setup.config, jobId(1)));
+  assert.deepEqual(await readJournals(setup.config), []);
 });
 
 test('a landing job whose gate fails lands nothing', async () => {

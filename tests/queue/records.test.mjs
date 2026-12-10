@@ -5,8 +5,11 @@ import { after, before, test } from 'node:test';
 
 import {
   gateVerdict,
+  jobRecord,
+  notReproducible,
   publishPending,
   readGate,
+  readRecords,
   rejectedRecord,
   writeJsonAtomic,
   writeRecord,
@@ -77,6 +80,25 @@ for (const [kind, { make, error }] of Object.entries(GATE_FILES)) {
   });
 }
 
+test('a landing is landed or partial, and a step is pending, pushed or refused', async () => {
+  const sha = (digit) => digit.repeat(40);
+  const step = (repo, state) => ({ repo, old_main: sha('1'), new: sha('2'), state });
+  const landing = (state, steps) => ({ ...EXAMPLE, kind: 'landing', landing: { state, steps } });
+  const rolledForward = [step('alpha', 'pushed'), step('beta', 'refused'), step('beta', 'pushed')];
+  assert.deepEqual(await validateQueueRecord(landing('landed', rolledForward)), []);
+  assert.deepEqual(await validateQueueRecord(landing('landed', [])), []);
+  const partial = landing('partial', [step('alpha', 'pushed'), step('beta', 'refused')]);
+  assert.deepEqual(await validateQueueRecord({ ...partial, verdict: 'fail' }), []);
+  assert.match(
+    (await validateQueueRecord(landing('stopped', [step('alpha', 'pushed')]))).join('\n'),
+    /^landing\.state: must be one of landed, partial/m,
+  );
+  assert.match(
+    (await validateQueueRecord(landing('landed', [step('alpha', 'skipped')]))).join('\n'),
+    /^landing\.steps\[0\]\.state: must be one of pending, pushed, refused/m,
+  );
+});
+
 test('a rejected record matches the record schema', async () => {
   const record = rejectedRecord({
     job: EXAMPLE.job,
@@ -107,7 +129,7 @@ test('the request schema takes a kind and a list of repos, and nothing else', as
   assert.deepEqual(await validateQueueRequest({ kind: 'landing', repos: ['a', 'b'] }), []);
   assert.match(
     (await validateQueueRequest({ kind: 'merge', repos: ['a'] })).join('\n'),
-    /^kind: must be one of test-only, landing/m,
+    /^kind: must be one of test-only, landing, audit, repro/m,
   );
   assert.match(
     (await validateQueueRequest({ kind: 'landing', repos: [] })).join('\n'),
@@ -121,6 +143,99 @@ test('the request schema takes a kind and a list of repos, and nothing else', as
   assert.match(
     (await validateQueueRequest({ kind: 'landing', repos: ['a'], why: 1 })).join('\n'),
     /^why: is not allowed here/m,
+  );
+});
+
+test('the kind audit is a request kind, and a record takes every request kind and no other', async () => {
+  assert.deepEqual(await validateQueueRequest({ kind: 'audit', repos: ['a'] }), []);
+  assert.deepEqual(await validateQueueRecord({ ...EXAMPLE, kind: 'audit' }), []);
+  assert.deepEqual(await validateQueueRecord({ ...EXAMPLE, kind: null }), []);
+  assert.match((await validateQueueRecord({ ...EXAMPLE, kind: 'nightly' })).join('\n'), /^kind: /m);
+  // The request schema holds the one list of kinds.
+  const schema = JSON.parse(await readFile(new URL('../../schema/ci-cd-queue-record.schema.json', import.meta.url)));
+  assert.deepEqual(schema.properties.kind.anyOf, [
+    { $ref: 'https://example.invalid/ci-cd-queue-request.schema.json#/properties/kind' },
+    { type: 'null' },
+  ]);
+});
+
+test('a repro request names the job it reproduces, and no other request names one', async () => {
+  const job = EXAMPLE.job;
+  assert.deepEqual(await validateQueueRequest({ kind: 'repro', repos: ['a'], reproduces: job }), []);
+  assert.deepEqual(await validateQueueRequest({ kind: 'repro', repos: ['a'] }), [
+    'reproduces: is required: a repro request names the job it runs again in reproduces',
+  ]);
+  for (const kind of ['test-only', 'landing', 'audit']) {
+    assert.deepEqual(await validateQueueRequest({ kind, repos: ['a'], reproduces: job }), [
+      'reproduces: only a repro request names a job in reproduces',
+    ]);
+  }
+  assert.match(
+    (await validateQueueRequest({ kind: 'repro', repos: ['a'], reproduces: 'not-a-job' })).join('\n'),
+    /^reproduces: must match pattern/m,
+  );
+});
+
+test('every record holds reproduces: a job ID for a repro job, and null for every other', async () => {
+  assert.deepEqual(await validateQueueRecord({ ...EXAMPLE, kind: 'repro', reproduces: EXAMPLE.job }), []);
+  assert.match(
+    (await validateQueueRecord({ ...EXAMPLE, reproduces: 'not-a-job' })).join('\n'),
+    /^reproduces: must match pattern/m,
+  );
+  const fields = { job: EXAMPLE.job, verdict: 'error', started: new Date(0), finished: new Date(1), repos: [] };
+  assert.equal(jobRecord({ ...fields, kind: 'test-only' }).reproduces, null);
+  const repro = jobRecord({ ...fields, kind: 'repro', reproduces: EXAMPLE.job });
+  assert.equal(repro.reproduces, EXAMPLE.job);
+  assert.deepEqual(await validateQueueRecord(repro), []);
+  const rejected = rejectedRecord({ ...fields, kind: 'repro', error: 'the reason' });
+  assert.equal(rejected.reproduces, null);
+  assert.deepEqual(await validateQueueRecord(rejected), []);
+});
+
+test('repro_rejects_record_with_image_and_no_gate_result: notReproducible says why each record that ran no gate cannot run again', async () => {
+  const [repo] = EXAMPLE.repos;
+  const second = { ...repo, name: 'second' };
+  const ran = (why) =>
+    why && `job ${EXAMPLE.job} ran no gate, so there is nothing to reproduce: ${why} (verdict ${EXAMPLE.verdict})`;
+  // [the record's shape, the record, why it cannot run again (null: it can)]
+  const cases = [
+    ['every repo has a gate result', EXAMPLE, null],
+    ['some repos have a gate result', { ...EXAMPLE, repos: [repo, { ...second, gate: null }] }, null],
+    [
+      'a repo has no candidate',
+      { ...EXAMPLE, repos: [{ ...repo, candidate: null, tree: null }] },
+      'ci-cd has no candidate',
+    ],
+    ['no image', { ...EXAMPLE, image: null }, 'the record has no image'],
+    [
+      'an image and candidates, and no gate result',
+      {
+        ...EXAMPLE,
+        repos: [
+          { ...repo, gate: null },
+          { ...second, gate: null },
+        ],
+      },
+      'no repo has a gate result',
+    ],
+    ['no repos (emptySourceRecordCannotReproduce)', { ...EXAMPLE, repos: [] }, 'the record has no repos'],
+  ];
+  for (const [shape, record, why] of cases) {
+    assert.deepEqual(await validateQueueRecord(record), [], shape);
+    assert.equal(notReproducible(record), ran(why), shape);
+  }
+});
+
+test('readRecords gives no record for a missing directory, and every record in job-ID order', async () => {
+  const dir = join(setup.dir, 'read-records');
+  assert.deepEqual(await readRecords(dir), []);
+  const ids = ['01JF0000000000000000000003', '01JF0000000000000000000001', '01JF0000000000000000000002'];
+  for (const job of ids) await writeJsonAtomic(join(dir, `${job}.json`), { ...EXAMPLE, job });
+  // A publish marker is not a record.
+  await writeFile(join(dir, `${ids[0]}.unpublished`), '');
+  assert.deepEqual(
+    (await readRecords(dir)).map(({ job }) => job),
+    [...ids].sort(),
   );
 });
 

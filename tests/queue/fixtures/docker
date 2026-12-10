@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+// A fake `docker` for the repro command's tests (repro.test.mjs), first on
+// PATH. It takes the queue's gate command, `docker run … -v <host>:<dir> …
+// -w /work/<name> -e CI_ARTIFACTS_DIR=/artifacts/<name> <image> ci gate --mode full`,
+// maps the container's directories to the host's through the -v options, and
+// writes a passing gate.json under the repo's artifacts directory, or a
+// failing one when FAKE_DOCKER_FAIL names the repo. It appends
+// `<name> <image> <tree> <origin/main>` of the checkout to the file that
+// FAKE_DOCKER_LOG names.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { GATE_RESULT, artifactsReportsDir } from '../../../lib/stages.mjs';
+
+const PASSING_GATE = JSON.parse(readFileSync(new URL('./record.json', import.meta.url), 'utf8')).repos[0].gate;
+
+const args = process.argv.slice(2);
+const volumes = [];
+let workdir;
+let artifactsDir;
+let i = args[0] === 'run' ? 1 : 0;
+for (; i < args.length && args[i].startsWith('-'); i += 1) {
+  const [option, value] = [args[i], args[i + 1]];
+  if (option === '-v') volumes.push(value.split(':'));
+  else if (option === '-w') workdir = value;
+  else if (option === '-e' && value.startsWith('CI_ARTIFACTS_DIR='))
+    artifactsDir = value.slice('CI_ARTIFACTS_DIR='.length);
+  if (option !== '--rm') i += 1;
+}
+const [image, ...command] = args.slice(i);
+if (command.join(' ') !== 'ci gate --mode full') {
+  console.error(`fake docker: not a gate command: ${args.join(' ')}`);
+  process.exit(2);
+}
+
+// The host path of a path in the container.
+function onHost(path) {
+  for (const [host, dir] of volumes) {
+    if (path === dir || path.startsWith(`${dir}/`)) return host + path.slice(dir.length);
+  }
+  throw new Error(`fake docker: no volume holds ${path}`);
+}
+
+const name = workdir.slice('/work/'.length);
+const checkout = onHost(workdir);
+const git = (...gitArgs) => execFileSync('git', ['-C', checkout, ...gitArgs], { encoding: 'utf8' }).trim();
+appendFileSync(
+  process.env.FAKE_DOCKER_LOG,
+  `${name} ${image} ${git('rev-parse', 'HEAD^{tree}')} ${git('rev-parse', 'refs/remotes/origin/main')}\n`,
+);
+const verdict = process.env.FAKE_DOCKER_FAIL === name ? 'fail' : 'pass';
+const reports = artifactsReportsDir(onHost(artifactsDir));
+mkdirSync(reports, { recursive: true });
+writeFileSync(join(reports, GATE_RESULT), JSON.stringify({ ...PASSING_GATE, verdict }));
+console.log(`fake docker: gate of ${name}: ${verdict}`);
+process.exit(verdict === 'pass' ? 0 : 1);
