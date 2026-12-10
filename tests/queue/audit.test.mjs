@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -196,6 +196,40 @@ test('a failed push of an audit request keeps the old main, and the next run que
   const [id] = setup.queueRefs('alpha');
   assert.deepEqual(lines, [`audit: alpha ${commit} has no record; queued job ${id}`]);
   assert.equal(await audited(), commit);
+});
+
+test('badAuditCursorDoesNotSkipCommit: a file with no commit ID in main keeps the file and queues nothing, and the commit is queued once the file is correct', async () => {
+  await setup.pollOnce();
+  const path = auditPath(setup.config, 'alpha');
+  const cases = [
+    ['an empty object', '{}'],
+    ['JSON null', 'null'],
+    ['not JSON', '{'],
+    ['a number', '{"main":5}'],
+    ['a branch name', '{"main":"main"}'],
+    ['upper-case hex', JSON.stringify({ main: main().toUpperCase() })],
+  ];
+  for (const [shape, text] of cases) {
+    const before = main();
+    const commit = setup.advanceMain('alpha', { [`${shape}.txt`]: `${shape}\n` });
+    await writeFile(path, text);
+    const lines = [];
+    await audit(lines).run();
+    assert.deepEqual(
+      lines,
+      [`audit: alpha: ${path} holds no commit ID in "main"; correct or remove the file; the next poll tries again`],
+      shape,
+    );
+    assert.equal(await readFile(path, 'utf8'), text, shape);
+    const refs = setup.queueRefs('alpha');
+
+    await writeJsonAtomic(path, { main: before });
+    lines.length = 0;
+    await audit(lines).run();
+    const [id] = setup.queueRefs('alpha').filter((ref) => !refs.includes(ref));
+    assert.deepEqual(lines, [`audit: alpha ${commit} has no record; queued job ${id}`], shape);
+    assert.equal(await audited(), commit, shape);
+  }
 });
 
 test('a main the clone no longer has restarts the audit at the current main', async () => {
