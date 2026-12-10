@@ -363,7 +363,12 @@ test('a repro request ends with verdict error and says why: no record, no gate, 
     beta: git(['rev-parse', 'main'], vm.remote('beta')),
   };
   const cases = [
-    [jobId(61), { reproduces: jobId(49) }, requested, `job ${jobId(49)} has no record in records_dir`],
+    [
+      jobId(61),
+      { reproduces: jobId(49) },
+      requested,
+      `job ${jobId(49)}: queue record not found: ${join(vm.config.records_dir, `${jobId(49)}.json`)}`,
+    ],
     [
       jobId(62),
       { reproduces: noGate },
@@ -399,6 +404,43 @@ test('a repro request ends with verdict error and says why: no record, no gate, 
   }
   assert.deepEqual(creates(provider), []);
   assert.deepEqual(vm.queueRefs('alpha'), []);
+});
+
+test('malformedStoredRecordEndsReproJob: a stored record that is not JSON or not a queue record ends the repro job with verdict error', async () => {
+  // [the stored record's shape, its text, the start of the error from the record's path]
+  const cases = [
+    ['not JSON', '{', (path) => `Malformed JSON in ${path}: `],
+    ['repos null', JSON.stringify({ ...landed, repos: null }), (path) => `${path} is not a queue record:\n- repos: `],
+    ['JSON null', 'null', (path) => `${path} is not a queue record:\n- `],
+    [
+      'no schema',
+      JSON.stringify({ ...landed, schema: undefined }),
+      (path) => `${path} is not a queue record:\n- schema: is required`,
+    ],
+  ];
+  const files = [];
+  try {
+    for (const [index, [, text]] of cases.entries()) {
+      const source = jobId(80 + index);
+      const file = join(vm.config.records_dir, `${source}.json`);
+      files.push(file);
+      await writeFile(file, text);
+      pushTag(jobId(90 + index), { kind: 'repro', repos: ['alpha', 'beta'], reproduces: source }, requestedOf(landed));
+    }
+    const provider = createFakeProvider();
+    await vm.pollOnce({}, provider);
+    for (const [index, [shape, , start]] of cases.entries()) {
+      const value = await vmRecord(jobId(90 + index));
+      assert.equal(value.verdict, 'error', shape);
+      assert.ok(value.error.startsWith(`job ${jobId(80 + index)}: ${start(files[index])}`), `${shape}: ${value.error}`);
+    }
+    assert.deepEqual(creates(provider), []);
+    assert.deepEqual(vm.queueRefs('alpha'), []);
+    assert.deepEqual(vm.queueRefs('beta'), []);
+  } finally {
+    // Later tests read every record of records_dir.
+    for (const file of files) await rm(file, { force: true });
+  }
 });
 
 test("a repro request whose job's candidate ref is gone or names another commit ends with verdict error", async () => {
