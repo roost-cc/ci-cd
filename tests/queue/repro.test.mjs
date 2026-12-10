@@ -470,6 +470,57 @@ test("a repro request whose job's candidate ref is gone or names another commit 
   git(['update-ref', ref, alpha.candidate], alphaClone);
 });
 
+test('reproRejectsRecordIdentityAndTreeMismatch: a stored record of another job, or with another tree than its candidate, ends the repro job with verdict error', async () => {
+  const [alpha] = landed.repos;
+  const otherTree = git(['rev-parse', `${alpha.base}^{tree}`], vm.remote('alpha'));
+  assert.notEqual(otherTree, alpha.tree);
+  // [label, the source job, its stored record, the error]; each source's candidate refs name the landed candidates.
+  const cases = [
+    [
+      'repro_rejects_record_with_wrong_job_id',
+      jobId(110),
+      landed,
+      `job ${jobId(110)}: its record names job ${landed.job}`,
+    ],
+    [
+      'a recorded tree that is not the candidate tree',
+      jobId(111),
+      {
+        ...landed,
+        job: jobId(111),
+        repos: landed.repos.map((repo) => (repo.name === 'alpha' ? { ...repo, tree: otherTree } : repo)),
+      },
+      `alpha: refs/candidates/${jobId(111)}'s tree is ${alpha.tree}, not the record's ${otherTree}`,
+    ],
+  ];
+  const files = [];
+  try {
+    for (const [index, [, source, stored]] of cases.entries()) {
+      const file = join(vm.config.records_dir, `${source}.json`);
+      files.push(file);
+      await writeFile(file, JSON.stringify(stored));
+      for (const { name, candidate } of landed.repos) {
+        git(['update-ref', `refs/candidates/${source}`, candidate], join(vm.config.work_dir, 'repos', `${name}.git`));
+      }
+      pushTag(jobId(120 + index), { kind: 'repro', repos: ['alpha', 'beta'], reproduces: source }, requestedOf(landed));
+    }
+    const provider = createFakeProvider();
+    await vm.pollOnce({}, provider);
+    for (const [index, [label, source, , error]] of cases.entries()) {
+      const value = await vmRecord(jobId(120 + index));
+      assert.equal(value.verdict, 'error', label);
+      assert.equal(value.reproduces, source, label);
+      assert.equal(value.error, error, label);
+    }
+    assert.deepEqual(creates(provider), []);
+    assert.deepEqual(vm.queueRefs('alpha'), []);
+    assert.deepEqual(vm.queueRefs('beta'), []);
+  } finally {
+    // Later tests read every record of records_dir.
+    for (const file of files) await rm(file, { force: true });
+  }
+});
+
 test('reproBundleContainsBaseAfterMainRewrite: after main is rewritten, the VM clone of each candidate shape has its recorded base', async () => {
   const one = await createRemotes(['alpha']);
   try {

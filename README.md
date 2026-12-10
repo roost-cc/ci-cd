@@ -1342,13 +1342,13 @@ and names the oldest such job in `reused_from`.
 queue reads the record of the job that `reproduces` names from `records_dir`.
 Its candidates are that record's repos, and its image is that record's
 `image`, not `job.image`. In each repo's bare clone,
-`refs/candidates/<reproduced job>` must still name the recorded candidate; the
-queue copies it to `refs/candidates/<job-id>`. The job ends with verdict
-`error`, and `error` says which, when the record is missing, is not JSON or
-is not a queue record, when it ran no gate, when the request's repos or
-commits are not the record's, or when a candidate ref is gone or names another
-commit. A `repro` job lands nothing, even when the reproduced job was a
-landing.
+`refs/candidates/<reproduced job>` must still name the recorded candidate, with
+the recorded `tree`; the queue copies it to `refs/candidates/<job-id>`. The job
+ends with verdict `error`, and `error` says which, when the record is missing,
+is not JSON or is not a queue record, when its `job` is not the reproduced job,
+when it ran no gate, when the request's repos or commits are not the record's,
+or when a candidate ref is gone, names another commit or has another tree. A
+`repro` job lands nothing, even when the reproduced job was a landing.
 
 **The run.** One VM runs the whole job:
 
