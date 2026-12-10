@@ -8,7 +8,14 @@
 # out, and so are the copies of bin/ and lib/ that tests/run.sh makes in temp
 # directories. The reporter flags come before the files: `node --test` ignores
 # a reporter flag after them.
+#
+# The tests run without git's repository variables (`git rev-parse
+# --local-env-vars`: GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...). A pre-push
+# hook or `git rebase -x` in a linked worktree sets GIT_DIR, and every git call
+# of a test would then write to that repo instead of its temp repo.
 set -eu
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 name=$1
 shift
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

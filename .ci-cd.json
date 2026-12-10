@@ -16,7 +16,7 @@
     },
     "typecheck": { "skip": "no type checker: ci-cd is plain JavaScript and POSIX sh" },
     "unit": {
-      "required_tools": ["npm", "node"],
+      "required_tools": ["npm", "node", "git"],
       "commands": ["npm run test:unit"],
       "reports": { "junit": "reports/unit.xml", "coverage": "reports/unit.lcov" }
     },
