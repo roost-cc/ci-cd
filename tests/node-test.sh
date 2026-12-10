@@ -18,7 +18,9 @@ set -eu
 unset $(git rev-parse --local-env-vars)
 name=$1
 shift
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# The real path: Node reports coverage by real path, so a symlinked checkout
+# would match no include pattern.
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
 mkdir -p reports
 exec node --test \
