@@ -302,6 +302,55 @@ test('--vm of a record that ran no gate stops and pushes no request', async () =
   assert.deepEqual(vm.queueRefs('alpha'), []);
 });
 
+test('emptySourceRecordCannotReproduce: a record with no gate result or no repos stops the repro, --vm and the repro job', async () => {
+  const noGate = {
+    ...landed,
+    job: jobId(52),
+    verdict: 'error',
+    error: 'the VM failed before the gate',
+    repos: landed.repos.map((repo) => ({ ...repo, gate: null })),
+    landing: null,
+  };
+  const empty = { ...landed, job: jobId(53), repos: [], landing: null };
+  const cases = [
+    [noGate, 'no repo has a gate result', jobId(65)],
+    [empty, 'the record has no repos', jobId(66)],
+  ];
+  for (const [value, why, id] of cases) {
+    assert.deepEqual(await validateQueueRecord(value), [], why);
+    const file = join(vm.config.records_dir, `${value.job}.json`);
+    await writeFile(file, JSON.stringify(value));
+    const error = `job ${value.job} ran no gate, so there is nothing to reproduce: ${why} (verdict ${value.verdict})`;
+
+    const local = await repro(file);
+    assert.equal(local.code, 1, why);
+    assert.ok(local.output.includes(error), local.output);
+    assert.deepEqual(local.runs, [], why);
+    assert.equal(local.run, undefined, why);
+
+    const sent = reproVm(file);
+    assert.equal(sent.code, 1, why);
+    assert.ok(sent.output.includes(error), sent.output);
+    assert.deepEqual(vm.queueRefs('alpha'), [], why);
+    assert.deepEqual(vm.queueRefs('beta'), [], why);
+  }
+  for (const [value, , id] of cases) {
+    pushTag(id, { kind: 'repro', repos: ['alpha', 'beta'], reproduces: value.job }, requestedOf(landed));
+  }
+  const provider = createFakeProvider();
+  await vm.pollOnce({}, provider);
+  for (const [value, why, id] of cases) {
+    const record = await vmRecord(id);
+    assert.equal(record.verdict, 'error', why);
+    assert.equal(
+      record.error,
+      `job ${value.job} ran no gate, so there is nothing to reproduce: ${why} (verdict ${value.verdict})`,
+    );
+  }
+  assert.deepEqual(creates(provider), []);
+  assert.deepEqual(vm.queueRefs('alpha'), []);
+});
+
 test('a repro request ends with verdict error and says why: no record, no gate, other repos, other commits', async () => {
   const noGate = jobId(50);
   await writeFile(

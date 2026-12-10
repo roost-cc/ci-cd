@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 import {
   gateVerdict,
   jobRecord,
+  notReproducible,
   publishPending,
   readGate,
   readRecords,
@@ -189,6 +190,40 @@ test('every record holds reproduces: a job ID for a repro job, and null for ever
   const rejected = rejectedRecord({ ...fields, kind: 'repro', error: 'the reason' });
   assert.equal(rejected.reproduces, null);
   assert.deepEqual(await validateQueueRecord(rejected), []);
+});
+
+test('repro_rejects_record_with_image_and_no_gate_result: notReproducible says why each record that ran no gate cannot run again', async () => {
+  const [repo] = EXAMPLE.repos;
+  const second = { ...repo, name: 'second' };
+  const ran = (why) =>
+    why && `job ${EXAMPLE.job} ran no gate, so there is nothing to reproduce: ${why} (verdict ${EXAMPLE.verdict})`;
+  // [the record's shape, the record, why it cannot run again (null: it can)]
+  const cases = [
+    ['every repo has a gate result', EXAMPLE, null],
+    ['some repos have a gate result', { ...EXAMPLE, repos: [repo, { ...second, gate: null }] }, null],
+    [
+      'a repo has no candidate',
+      { ...EXAMPLE, repos: [{ ...repo, candidate: null, tree: null }] },
+      'ci-cd has no candidate',
+    ],
+    ['no image', { ...EXAMPLE, image: null }, 'the record has no image'],
+    [
+      'an image and candidates, and no gate result',
+      {
+        ...EXAMPLE,
+        repos: [
+          { ...repo, gate: null },
+          { ...second, gate: null },
+        ],
+      },
+      'no repo has a gate result',
+    ],
+    ['no repos (emptySourceRecordCannotReproduce)', { ...EXAMPLE, repos: [] }, 'the record has no repos'],
+  ];
+  for (const [shape, record, why] of cases) {
+    assert.deepEqual(await validateQueueRecord(record), [], shape);
+    assert.equal(notReproducible(record), ran(why), shape);
+  }
 });
 
 test('readRecords gives no record for a missing directory, and every record in job-ID order', async () => {
