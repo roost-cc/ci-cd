@@ -27,6 +27,7 @@ async function build(id, url = setup.config.repos.alpha.url) {
     clone: clonePath(setup.config, 'alpha'),
     url,
     jobId: id,
+    kind: job.kind,
     repo: job.repos[0],
   });
 }
@@ -64,6 +65,28 @@ test('a commit that does not contain main gets a merge commit whose parents are 
   );
   assert.equal(candidate.tree, git(['rev-parse', `${candidate.candidate}^{tree}`], clone()));
   assert.equal(git(['ls-tree', '--name-only', candidate.candidate], clone()), 'a.txt\nb.txt');
+});
+
+test('an audit job of a commit two commits under main is that commit, with no merge commit', async () => {
+  const id = jobId(1);
+  const requested = setup.advanceMain('alpha', { 'one.txt': '1\n' });
+  setup.advanceMain('alpha', { 'two.txt': '2\n' });
+  const main = setup.advanceMain('alpha', { 'three.txt': '3\n' });
+  // The request's tag points to the commit, which main already contains.
+  const message = JSON.stringify({ kind: 'audit', repos: ['alpha'] });
+  git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'tag', '-a', '-m', message, 'r', requested], setup.remote('alpha'));
+  git(['update-ref', `refs/queue/${id}`, 'refs/tags/r'], setup.remote('alpha'));
+  const { candidate } = await build(id);
+  assert.deepEqual(candidate, {
+    name: 'alpha',
+    requested,
+    base: main,
+    candidate: requested,
+    tree: git(['rev-parse', `${requested}^{tree}`], clone()),
+  });
+  assert.equal(git(['rev-parse', `refs/candidates/${id}`], clone()), requested);
+  // Every commit in the clone is on main: the build made none.
+  assert.equal(git(['rev-list', '--all', '--not', 'main'], clone()), '');
 });
 
 test('a merge that conflicts names the files and makes no candidate', async () => {

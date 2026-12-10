@@ -7,6 +7,7 @@ import {
   gateVerdict,
   publishPending,
   readGate,
+  readRecords,
   rejectedRecord,
   writeJsonAtomic,
   writeRecord,
@@ -107,7 +108,7 @@ test('the request schema takes a kind and a list of repos, and nothing else', as
   assert.deepEqual(await validateQueueRequest({ kind: 'landing', repos: ['a', 'b'] }), []);
   assert.match(
     (await validateQueueRequest({ kind: 'merge', repos: ['a'] })).join('\n'),
-    /^kind: must be one of test-only, landing/m,
+    /^kind: must be one of test-only, landing, audit/m,
   );
   assert.match(
     (await validateQueueRequest({ kind: 'landing', repos: [] })).join('\n'),
@@ -121,6 +122,32 @@ test('the request schema takes a kind and a list of repos, and nothing else', as
   assert.match(
     (await validateQueueRequest({ kind: 'landing', repos: ['a'], why: 1 })).join('\n'),
     /^why: is not allowed here/m,
+  );
+});
+
+test('the kind audit is a request kind, and a record takes every request kind and no other', async () => {
+  assert.deepEqual(await validateQueueRequest({ kind: 'audit', repos: ['a'] }), []);
+  assert.deepEqual(await validateQueueRecord({ ...EXAMPLE, kind: 'audit' }), []);
+  assert.deepEqual(await validateQueueRecord({ ...EXAMPLE, kind: null }), []);
+  assert.match((await validateQueueRecord({ ...EXAMPLE, kind: 'nightly' })).join('\n'), /^kind: /m);
+  // The request schema holds the one list of kinds.
+  const schema = JSON.parse(await readFile(new URL('../../schema/ci-cd-queue-record.schema.json', import.meta.url)));
+  assert.deepEqual(schema.properties.kind.anyOf, [
+    { $ref: 'https://example.invalid/ci-cd-queue-request.schema.json#/properties/kind' },
+    { type: 'null' },
+  ]);
+});
+
+test('readRecords gives no record for a missing directory, and every record in job-ID order', async () => {
+  const dir = join(setup.dir, 'read-records');
+  assert.deepEqual(await readRecords(dir), []);
+  const ids = ['01JF0000000000000000000003', '01JF0000000000000000000001', '01JF0000000000000000000002'];
+  for (const job of ids) await writeJsonAtomic(join(dir, `${job}.json`), { ...EXAMPLE, job });
+  // A publish marker is not a record.
+  await writeFile(join(dir, `${ids[0]}.unpublished`), '');
+  assert.deepEqual(
+    (await readRecords(dir)).map(({ job }) => job),
+    [...ids].sort(),
   );
 });
 

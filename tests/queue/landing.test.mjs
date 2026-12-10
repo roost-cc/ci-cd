@@ -7,7 +7,7 @@ import { journalPath } from '../../lib/queue/landing.mjs';
 import { writeJsonAtomic } from '../../lib/queue/records.mjs';
 import { validateQueueRecord } from '../../lib/schemas.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
-import { createRemotes, git, jobId } from './helpers.mjs';
+import { createRemotes, git, jobId, withoutAuditStarts } from './helpers.mjs';
 
 const BOTH = { kind: 'landing', repos: ['alpha', 'beta'] };
 const ALPHA = { kind: 'landing', repos: ['alpha'] };
@@ -131,7 +131,7 @@ test('a push that a remote hook refuses once is tried again and lands', async ()
   const id = jobId(1);
   setup.pushRequest('alpha', id, ALPHA);
   const pushes = setup.hookMain('alpha', { refuse: 1 });
-  const lines = await setup.pollOnce(NO_WAIT);
+  const lines = withoutAuditStarts(await setup.pollOnce(NO_WAIT));
   const value = await record(id);
   assert.equal(pushes().length, 2);
   assert.equal(value.landing.state, 'landed');
@@ -233,9 +233,11 @@ test('a one-repo landing whose main moved after the test is tested again on the 
   assert.match(lines.at(-1), /alpha: the lease refused the push: main moved since the job tested it; nothing landed/);
   const moved = main('alpha');
 
-  await setup.pollOnce({}, provider);
+  const again = await setup.pollOnce({}, provider);
   const value = await record(id);
-  assert.equal(provider.calls.filter(([name]) => name === 'create').length, 2);
+  // The commit that moved main skipped the queue, so the audit tests it on a VM of its own.
+  assert.match(again.join('\n'), new RegExp(`^audit: alpha ${moved} has no record; queued job `, 'm'));
+  assert.equal(provider.calls.filter(([name]) => name === 'create').length, 3);
   assert.equal(value.repos[0].base, moved);
   assert.equal(value.landing.state, 'landed');
   assert.equal(main('alpha'), value.repos[0].candidate);
@@ -273,9 +275,13 @@ test('a two-repo landing whose second lease is refused stops, keeps its journal 
   assert.equal(await setup.record(next), null);
   assert.equal(main('alpha'), landed);
   assert.deepEqual(setup.queueRefs('alpha'), [id, next]);
-  assert.deepEqual(lines, [
+  // The commit that moved beta's main skipped the queue: the audit tests it.
+  assert.equal(lines.length, 2);
+  assert.equal(
+    lines[0],
     `job ${id}: its landing stopped partway; the queue lands nothing until ${journalPath(setup.config, id)} is removed`,
-  ]);
+  );
+  assert.match(lines[1], new RegExp(`^audit: beta ${main('beta')} has no record; queued job `));
 
   // Once the journal is removed, the queue deletes the stopped job's refs and lands again.
   await rm(journalPath(setup.config, id));

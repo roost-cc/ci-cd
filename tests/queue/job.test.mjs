@@ -10,7 +10,7 @@ import { createVmPool } from '../../lib/queue/provider.mjs';
 import { clonePath } from '../../lib/queue/requests.mjs';
 import { validateQueueRecord } from '../../lib/schemas.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
-import { createRemotes, git, jobId } from './helpers.mjs';
+import { createRemotes, git, jobId, withoutAuditStarts } from './helpers.mjs';
 
 const BOTH = { kind: 'test-only', repos: ['alpha', 'beta'] };
 const PASSING_GATE = JSON.parse(await readFile(new URL('./fixtures/record.json', import.meta.url), 'utf8')).repos[0]
@@ -42,7 +42,7 @@ test('a test-only request in two repos runs on one VM and ends with a published 
   const id = jobId(1);
   const requested = pushBoth(id);
   const provider = createFakeProvider();
-  assert.deepEqual(await setup.pollOnce({}, provider), []);
+  assert.deepEqual(withoutAuditStarts(await setup.pollOnce({}, provider)), []);
 
   const { image } = setup.config.job;
   const artifacts = join(setup.config.artifacts_dir, id);

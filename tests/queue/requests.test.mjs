@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { createGit } from '../../lib/queue/git.mjs';
-import { createRequests } from '../../lib/queue/requests.mjs';
-import { validateQueueRecord } from '../../lib/schemas.mjs';
-import { createRemotes, git, jobId } from './helpers.mjs';
+import { clonePath, createRequests, newJobId, sendRequest } from '../../lib/queue/requests.mjs';
+import { JOB_ID, validateQueueRecord } from '../../lib/schemas.mjs';
+import { createRemotes, git, jobId, withoutAuditStarts } from './helpers.mjs';
 
 const BOTH = { kind: 'test-only', repos: ['alpha', 'beta'] };
 
@@ -126,7 +126,7 @@ test("a request in both repos it names becomes one job, with each repo's commit"
   assert.equal(git(['cat-file', '-t', `refs/queue/${id}`], clone), 'tag');
 
   // The poll runs the job.
-  assert.deepEqual(await setup.pollOnce(), []);
+  assert.deepEqual(withoutAuditStarts(await setup.pollOnce()), []);
   assert.equal((await setup.record(id)).verdict, 'pass');
 });
 
@@ -136,7 +136,7 @@ test('a request seen in only one of its repos makes no job and is held', async (
   const requests = await reader();
   const { requests: listed, unlisted } = await requests.list();
   assert.deepEqual(await requests.check(id, listed.get(id), unlisted), { held: true });
-  assert.deepEqual(await setup.pollOnce(), []);
+  assert.deepEqual(withoutAuditStarts(await setup.pollOnce()), []);
   assert.deepEqual(setup.queueRefs('alpha'), [id]);
   assert.deepEqual(await setup.recordFiles(), []);
 });
@@ -151,7 +151,7 @@ test('an incomplete request past request_timeout_minutes is rejected, names the 
   assert.deepEqual(record.repos, [
     { name: 'alpha', requested: commit, base: null, candidate: null, tree: null, gate: null },
   ]);
-  assert.deepEqual(lines, [`job ${id}: rejected: the request is not in beta after 0 minutes`]);
+  assert.deepEqual(withoutAuditStarts(lines), [`job ${id}: rejected: the request is not in beta after 0 minutes`]);
 });
 
 test('the timeout counts from the poll that first saw the request', async () => {
@@ -198,7 +198,7 @@ test('a tag whose message fails the request schema is rejected', async () => {
   const record = await rejected(id);
   assert.equal(
     record.error,
-    "alpha: the tag's message is not a queue request: kind: must be one of test-only, landing; beta: the tag's message is not a queue request: kind: must be one of test-only, landing",
+    "alpha: the tag's message is not a queue request: kind: must be one of test-only, landing, audit; beta: the tag's message is not a queue request: kind: must be one of test-only, landing, audit",
   );
   assert.equal(record.kind, null);
 });
@@ -236,7 +236,7 @@ test('a ref whose ID is not a ULID is deleted with no record', async () => {
   assert.deepEqual(setup.queueRefs('alpha'), []);
   assert.deepEqual(await setup.recordFiles(), []);
   assert.deepEqual(await readdir(setup.publishDir), []);
-  assert.deepEqual(lines, ['refs/queue/not-a-ulid: the ID is not a ULID; deleting the ref']);
+  assert.deepEqual(withoutAuditStarts(lines), ['refs/queue/not-a-ulid: the ID is not a ULID; deleting the ref']);
 });
 
 test('a ref whose delete fails is deleted again at the next poll, with no second record', async () => {
@@ -273,7 +273,7 @@ test('--once on two repos rejects the invalid request and runs the complete one'
   setup.pushRequest('alpha', invalid, { kind: 'test-only' });
   const lines = await setup.pollOnce();
   const [alpha, beta] = (await setup.record(complete)).repos.map(({ candidate }) => candidate);
-  assert.deepEqual(lines, [
+  assert.deepEqual(withoutAuditStarts(lines), [
     `job ${invalid}: rejected: alpha: the tag's message is not a queue request: repos: is required: a queue request holds kind and repos, and nothing else`,
     `job ${complete}: alpha: main is now ${alpha}`,
     `job ${complete}: beta: main is now ${beta}`,
@@ -282,6 +282,57 @@ test('--once on two repos rejects the invalid request and runs the complete one'
   assert.deepEqual((await readdir(setup.publishDir)).sort(), [`${invalid}.json`, `${complete}.json`]);
   assert.deepEqual(setup.queueRefs('alpha'), []);
   assert.deepEqual(setup.queueRefs('beta'), []);
+});
+
+test('newJobId makes a job ID, and an ID made 2 ms later sorts after it', (t) => {
+  // 33 ms is 1 * 32 + 1, `11` in base 32.
+  t.mock.timers.enable({ apis: ['Date'], now: 33 });
+  const first = newJobId();
+  t.mock.timers.tick(2);
+  const later = newJobId();
+  assert.match(first, JOB_ID);
+  assert.match(later, JOB_ID);
+  assert.ok(first < later, `${first} sorts before ${later}`);
+  // The first 10 characters are the time in milliseconds.
+  assert.equal(first.slice(0, 10), '0000000011');
+  assert.equal(later.slice(0, 10), '0000000013');
+  t.mock.timers.reset();
+  assert.match(newJobId(), JOB_ID);
+});
+
+test('sendRequest pushes a request that the queue reads as a job, and leaves no tag', async () => {
+  const requests = await reader();
+  const queueGit = createGit({ credentialHelper: setup.config.git.credential_helper, timeoutMs: 30_000 });
+  const commit = git(['rev-parse', 'main'], setup.remote('alpha'));
+  // The commit must be in the bare clone, as main is after the queue fetched it.
+  git(['fetch', '-q', setup.config.repos.alpha.url, 'main'], clonePath(setup.config, 'alpha'));
+  const id = newJobId();
+  const request = { kind: 'audit', repos: ['alpha'] };
+  await sendRequest({ git: queueGit, config: setup.config, name: 'alpha', id, commit, request });
+  assert.equal(git(['tag', '--list'], clonePath(setup.config, 'alpha')), '');
+  const { requests: listed, unlisted } = await requests.list();
+  assert.deepEqual(await requests.check(id, listed.get(id), unlisted), {
+    job: { id, kind: 'audit', repos: [{ name: 'alpha', requested: commit }] },
+  });
+});
+
+test('a failed push of sendRequest throws, names the repo, and leaves no tag', async () => {
+  await reader();
+  const queueGit = createGit({ credentialHelper: setup.config.git.credential_helper, timeoutMs: 30_000 });
+  git(['fetch', '-q', setup.config.repos.alpha.url, 'main'], clonePath(setup.config, 'alpha'));
+  const config = { ...setup.config, repos: { alpha: { url: `${setup.config.repos.alpha.url}-gone` } } };
+  await assert.rejects(
+    sendRequest({
+      git: queueGit,
+      config,
+      name: 'alpha',
+      id: newJobId(),
+      commit: git(['rev-parse', 'FETCH_HEAD'], clonePath(setup.config, 'alpha')),
+      request: { kind: 'audit', repos: ['alpha'] },
+    }),
+    /^Error: alpha: git push .* failed: /,
+  );
+  assert.equal(git(['tag', '--list'], clonePath(setup.config, 'alpha')), '');
 });
 
 test('a failed publish of a rejection is run again at the next poll', async () => {

@@ -8,8 +8,8 @@
   "additionalProperties": false,
   "properties": {
     "kind": {
-      "title": "test-only runs the gate on the merge results; landing also moves each repo's main to its merge result after a pass.",
-      "enum": ["test-only", "landing"]
+      "title": "test-only runs the gate on the merge results; landing also moves each repo's main to its merge result after a pass; audit tests a commit that main already contains, as it is, and lands nothing.",
+      "enum": ["test-only", "landing", "audit"]
     },
     "repos": {
       "title": "The repos of the set, by their names in the queue's config, in the order the job runs and lands them.",

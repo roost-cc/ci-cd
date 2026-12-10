@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
-import { createRemotes, jobId } from './helpers.mjs';
+import { createRemotes, jobId, withoutAuditStarts } from './helpers.mjs';
 
 const CI = fileURLToPath(new URL('../../bin/ci', import.meta.url));
 const CONFIG_FILE = fileURLToPath(new URL('./fixtures/config.json', import.meta.url));
@@ -37,7 +37,7 @@ test('--once sweeps the leaked VMs, runs one poll and ends with no VM left', asy
   await queue.finished;
   assert.equal(provider.vms.size, 0);
   assert.deepEqual(provider.calls, [['list'], ['destroy', 'old-1']]);
-  assert.deepEqual(lines, ['destroying VM old-1: no job owns it']);
+  assert.deepEqual(withoutAuditStarts(lines), ['destroying VM old-1: no job owns it']);
 });
 
 test('a stop ends a queue that waits for its next poll', async () => {

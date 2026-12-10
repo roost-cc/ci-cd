@@ -24,7 +24,10 @@
     "job": { "$ref": "#/$defs/job-id" },
     "kind": {
       "title": "The request's kind; null for a rejected request whose copies name no single kind.",
-      "anyOf": [{ "enum": ["test-only", "landing"] }, { "type": "null" }]
+      "anyOf": [
+        { "$ref": "https://example.invalid/ci-cd-queue-request.schema.json#/properties/kind" },
+        { "type": "null" }
+      ]
     },
     "verdict": {
       "title": "pass: every repo's gate passed. fail: a gate failed, or a merge conflicted. error: the run could not finish. rejected: the request is not valid.",

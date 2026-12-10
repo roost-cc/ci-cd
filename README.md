@@ -1238,9 +1238,11 @@ bin/ci queue serve --config <path> [--once]
 ```
 
 `queue serve` starts the gate queue: a service that tests each change on its
-merge result before it lands. At each poll it reads the queue requests, rejects
-the invalid ones, and runs each complete request as a job. A landing job that
-passes moves each repo's `main` to its candidate (see [Landing](#landing)).
+merge result before it lands. At each poll it audits each repo's `main` and
+sends an `audit` request for each new commit that no record covers (see
+[Audit](#audit)). Then it reads the queue requests, rejects the invalid ones,
+and runs each complete request as a job. A landing job that passes moves each
+repo's `main` to its candidate (see [Landing](#landing)).
 Without `--once` it polls every `poll_seconds` until `SIGINT` or `SIGTERM`.
 With `--once` it runs one poll, waits for the jobs it started, and exits 0. On
 `SIGINT` or `SIGTERM` it stops polling, destroys the VMs of the running jobs and
@@ -1259,8 +1261,11 @@ and its message is the request as JSON, the same in every repo:
 { "kind": "test-only", "repos": ["ci-cd", "shared-config"] }
 ```
 
-`kind` is `test-only` or `landing`, and `repos` names the repos of the set by
-their names in the queue config, in the order the job runs them.
+`kind` is `test-only`, `landing` or `audit`, and `repos` names the repos of the
+set by their names in the queue config, in the order the job runs them. A
+`test-only` job tests the candidates, and a `landing` job also lands them. An
+`audit` job tests a commit that `main` already contains, as it is, and lands
+nothing; the queue's audit sends these requests, and a client may too.
 [`schema/ci-cd-queue-request.schema.json`](schema/ci-cd-queue-request.schema.json)
 checks the message. A client pushes its branches, then pushes the tag to each
 repo of the set:
@@ -1297,10 +1302,12 @@ delete its refs.
 
 Complete requests start as jobs in job-ID order, one per free VM of the
 provider; the others wait for a later poll. Only one landing job runs at a
-time: a later landing job waits for it, and test-only jobs run beside it.
+time: a later landing job waits for it, and test-only and audit jobs run beside
+it.
 
 **The candidate.** For each repo of the job, the queue fetches `main` into the
-repo's bare clone. If `main` is an ancestor of the requested commit, the
+repo's bare clone. For an `audit` job, the candidate is the requested commit.
+Otherwise, if `main` is an ancestor of the requested commit, the
 candidate is that commit, and landing it is a fast forward. Otherwise the queue
 makes a merge commit without a worktree: `git merge-tree --write-tree` gives
 the tree (git 2.38 or later), and `git commit-tree` makes a commit whose
@@ -1386,8 +1393,8 @@ record. Every property is always present, `null` when it does not apply:
   where the queue saw the request, with only `requested` set.
 - `gate` is the repo's whole `gate.json` (see
   [Reports and the gate result](#reports-and-the-gate-result)).
-- `landing` is `null` for a test-only job and for a landing job that did not
-  pass. For a landing job that passed, it is
+- `landing` is `null` for a test-only or audit job and for a landing job that
+  did not pass. For a landing job that passed, it is
   `{ "state": "landed" | "stopped", "steps": [...] }`, with the steps of the
   landing journal (see [Landing](#landing)).
 
@@ -1430,6 +1437,44 @@ the job's refs.
 At each poll, and so at each start, the queue reads every journal before it
 starts any new landing, and goes on from the first pending step of a landing
 that has not ended.
+
+### Audit
+
+A commit can reach `main` without the queue: a push with `--no-verify`, an
+override, or a push of several refs that the hook does not see. Such a commit
+has no record. At each poll, after it goes on from the landing journals and
+before it reads the requests, the queue audits each repo's `main`. The file
+`<work_dir>/audit/<repo>.json`, `{ "main": "<commit>" }`, holds the `main` that
+the audit last listed.
+
+1. The queue fetches `main` into the repo's bare clone.
+2. If the repo has no audit file, the queue writes the fetched `main` to it,
+   logs `audit: <repo>: starts at <commit>`, and queues nothing. So the first
+   start never audits the history from before the queue.
+3. If the file holds the fetched `main`, nothing reached `main`.
+4. Otherwise the queue lists `git rev-list --reverse <last>..<main>`. If the
+   clone no longer has `<last>`, because `main` was rewritten, the queue logs
+   `audit: <repo>: cannot read <last>; the audit starts again at <main>` and
+   writes the fetched `main`.
+5. A listed commit is covered when a landing brought it in: it is in
+   `git rev-list <old_main>..<new>` of a landing step of that repo, in a landing
+   journal or a record. A journal counts, so a landing that has not ended is
+   covered. A commit is also covered when a record with verdict `pass` or `fail`
+   names it as that repo's `candidate`. A `rejected` or `error` record tested
+   nothing, and covers nothing.
+6. For each commit that is not covered, oldest first, the queue sends an
+   `audit` request for that repo: an annotated tag on the commit, pushed to
+   `refs/queue/<new job ID>`. It logs
+   `audit: <repo> <commit> has no record; queued job <job-id>`. From there, the
+   job runs as any request does, and its record is the list entry of the commit.
+7. When every request of the repo is pushed, the queue writes the fetched
+   `main` to the file. If a push fails, the queue keeps the file, and the next
+   poll lists the same commits again. A commit whose request was already pushed
+   then gets a second request, and the second job reuses the first one's pass.
+
+A git failure in one repo logs a line that ends `; the next poll tries again`,
+and the audit goes on to the next repo. An audit job that ends with verdict
+`error` is not queued again: its commit is under the audit file's `main`.
 
 ### Publishing
 
