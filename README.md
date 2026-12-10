@@ -1240,7 +1240,7 @@ can provide them without the core runner knowing which system invoked it.
 
 ```sh
 bin/ci queue serve --config <path> [--once]
-bin/ci queue repro --config <path> <record>
+bin/ci queue repro --config <path> [--vm] <record>
 ```
 
 `queue repro` runs a recorded job again; see
@@ -1270,11 +1270,15 @@ and its message is the request as JSON, the same in every repo:
 { "kind": "test-only", "repos": ["ci-cd", "shared-config"] }
 ```
 
-`kind` is `test-only`, `landing` or `audit`, and `repos` names the repos of the
-set by their names in the queue config, in the order the job runs them. A
-`test-only` job tests the candidates, and a `landing` job also lands them. An
-`audit` job tests a commit that `main` already contains, as it is, and lands
-nothing; the queue's audit sends these requests, and a client may too.
+`kind` is `test-only`, `landing`, `audit` or `repro`, and `repos` names the
+repos of the set by their names in the queue config, in the order the job runs
+them. A `test-only` job tests the candidates, and a `landing` job also lands
+them. An `audit` job tests a commit that `main` already contains, as it is, and
+lands nothing; the queue's audit sends these requests, and a client may too. A
+`repro` request also holds `reproduces`, the job ID of a recorded job, and only
+a `repro` request holds it. A `repro` job runs that job again on a new VM and
+lands nothing; `queue repro --vm` sends these requests (see
+[Reproducing a job](#reproducing-a-job)).
 [`schema/ci-cd-queue-request.schema.json`](schema/ci-cd-queue-request.schema.json)
 checks the message. A client pushes its branches, then pushes the tag to each
 repo of the set:
@@ -1334,18 +1338,32 @@ candidate tree). If a record in `records_dir` has verdict `pass` and the same
 key, the job starts no VM: its record copies the earlier record's `gate.json`s
 and names the oldest such job in `reused_from`.
 
+**A repro job.** A `repro` job builds no candidate and reuses no pass. The
+queue reads the record of the job that `reproduces` names from `records_dir`.
+Its candidates are that record's repos, and its image is that record's
+`image`, not `job.image`. In each repo's bare clone,
+`refs/candidates/<reproduced job>` must still name the recorded candidate; the
+queue copies it to `refs/candidates/<job-id>`. The job ends with verdict
+`error`, and `error` says which, when the record is missing, when it ran no
+gate, when the request's repos or commits are not the record's, or when a
+candidate ref is gone or names another commit. A `repro` job lands nothing,
+even when the reproduced job was a landing.
+
 **The run.** One VM runs the whole job:
 
 1. The queue asks the provider for a VM of `job.size`.
 2. For each repo, it streams `git bundle create - refs/candidates/<job-id> main`
    into `cat > /work/<repo>.bundle` on the VM, then runs
-   `git clone -q /work/<repo>.bundle /work/<repo> && git -C /work/<repo> checkout -q <candidate>`.
+   `git clone -q /work/<repo>.bundle /work/<repo> && git -C /work/<repo> checkout -q <candidate> && git -C /work/<repo> update-ref refs/remotes/origin/main <base>`.
    The bundle carries `main`'s whole history, which the gate's base lookup
-   needs, and the VM needs no access to the forge. All the candidates sit side
+   needs, and the VM needs no access to the forge. The clone's `origin/main` is
+   the repo's `base`, the `main` the candidate was built on; for a `repro` job,
+   the recorded `base`, so the coverage stage measures the same changed lines. All the candidates sit side
    by side under `/work`, so one repo's tests can reach another repo of the set
    by a relative path. The machine image provides `/work`.
-3. For each repo, in `repos` order, it runs the gate in the job image; the
-   output goes to `<artifacts_dir>/<job-id>/<repo>.log`:
+3. For each repo, in `repos` order, it runs the gate in the job image (for a
+   `repro` job, the reproduced record's `image`); the output goes to
+   `<artifacts_dir>/<job-id>/<repo>.log`:
 
    ```sh
    docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/<repo> -e CI_ARTIFACTS_DIR=/artifacts/<repo> <job.image> ci gate --mode full
@@ -1379,6 +1397,7 @@ record. Every property is always present, `null` when it does not apply:
   "finished": "2026-12-08T09:06:00.000Z",
   "image": "registry.example/ci-job@sha256:<64 hex>",
   "reused_from": null,
+  "reproduces": null,
   "repos": [
     {
       "name": "ci-cd",
@@ -1404,7 +1423,9 @@ record. Every property is always present, `null` when it does not apply:
   where the queue saw the request, with only `requested` set.
 - `gate` is the repo's whole `gate.json` (see
   [Reports and the gate result](#reports-and-the-gate-result)).
-- `landing` is `null` for a test-only or audit job and for a landing job that
+- `reproduces` is the job ID that a `repro` job ran again, and `null` for every
+  other kind.
+- `landing` is `null` for a test-only, audit or repro job and for a landing job that
   landed nothing. Otherwise it is
   `{ "state": "landed" | "partial", "steps": [...] }`, with the steps of the
   landing journal (see [Landing](#landing)). A step's `state` is `pending`,
@@ -1538,7 +1559,7 @@ stays. An entry whose name is not a job ID stays.
 ### Reproducing a job
 
 ```sh
-bin/ci queue repro --config <path> <record>
+bin/ci queue repro --config <path> [--vm] <record>
 ```
 
 `queue repro` runs a recorded job again on the machine where it runs, with the
@@ -1571,6 +1592,22 @@ The machine needs `git`, `docker` and read access to the config's repo URLs.
    and exits 0 for `pass` and 1 otherwise.
 
 The command keeps the run directory; remove it when you are done with it.
+
+With `--vm`, the queue runs the job again on a new VM, as a `repro` job (see
+[Candidates and the job run](#candidates-and-the-job-run)). Only the queue
+makes VMs: its sweep destroys any other. The machine needs `git` and write
+access to the config's repo URLs.
+
+1. It checks the record as in item 1 above.
+2. For each repo, it fetches `requested` by commit ID into a bare clone in a
+   temporary directory, and sends the request: an annotated tag on `requested`,
+   pushed to `refs/queue/<new job ID>`, whose message is
+   `{"kind":"repro","repos":[...],"reproduces":"<job-id>"}`.
+3. It removes the temporary directory, prints
+   `queued repro job <new job ID> of job <job-id>`, and exits 0.
+
+The result comes back as the new job's record, through the queue's
+`publish_command`. Its `kind` is `repro`, and its `reproduces` names the job.
 
 ### The queue config
 

@@ -65,7 +65,10 @@ for (const [failing, fails] of Object.entries(READS)) {
     const { requests: listed, unlisted } = await requests.list();
     assert.deepEqual(await requests.check(id, listed.get(id), unlisted), { held: true });
     assert.equal(lines.length, 1);
-    assert.match(lines[0], new RegExp(`^could not .* refs/queue/${id} of alpha; the next poll tries again: fatal: I/O failure$`));
+    assert.match(
+      lines[0],
+      new RegExp(`^could not .* refs/queue/${id} of alpha; the next poll tries again: fatal: I/O failure$`),
+    );
     assert.deepEqual(await setup.recordFiles(), []);
     assert.deepEqual(setup.queueRefs('alpha'), [id]);
     // The next read succeeds.
@@ -198,7 +201,7 @@ test('a tag whose message fails the request schema is rejected', async () => {
   const record = await rejected(id);
   assert.equal(
     record.error,
-    "alpha: the tag's message is not a queue request: kind: must be one of test-only, landing, audit; beta: the tag's message is not a queue request: kind: must be one of test-only, landing, audit",
+    "alpha: the tag's message is not a queue request: kind: must be one of test-only, landing, audit, repro; beta: the tag's message is not a queue request: kind: must be one of test-only, landing, audit, repro",
   );
   assert.equal(record.kind, null);
 });
@@ -274,7 +277,7 @@ test('--once on two repos rejects the invalid request and runs the complete one'
   const lines = await setup.pollOnce();
   const [alpha, beta] = (await setup.record(complete)).repos.map(({ candidate }) => candidate);
   assert.deepEqual(withoutAuditStarts(lines), [
-    `job ${invalid}: rejected: alpha: the tag's message is not a queue request: repos: is required: a queue request holds kind and repos, and nothing else`,
+    `job ${invalid}: rejected: alpha: the tag's message is not a queue request: repos: is required: a queue request holds kind, repos and, for a repro request, reproduces, and nothing else`,
     `job ${complete}: alpha: main is now ${alpha}`,
     `job ${complete}: beta: main is now ${beta}`,
   ]);
@@ -313,6 +316,15 @@ test('sendRequest pushes a request that the queue reads as a job, and leaves no 
   const { requests: listed, unlisted } = await requests.list();
   assert.deepEqual(await requests.check(id, listed.get(id), unlisted), {
     job: { id, kind: 'audit', repos: [{ name: 'alpha', requested: commit }] },
+  });
+});
+
+test('a repro request becomes a job that names the job it reproduces', async () => {
+  const requests = await reader();
+  const commit = setup.pushRequest('alpha', jobId(2), { kind: 'repro', repos: ['alpha'], reproduces: jobId(1) });
+  const { requests: listed, unlisted } = await requests.list();
+  assert.deepEqual(await requests.check(jobId(2), listed.get(jobId(2)), unlisted), {
+    job: { id: jobId(2), kind: 'repro', repos: [{ name: 'alpha', requested: commit }], reproduces: jobId(1) },
   });
 });
 

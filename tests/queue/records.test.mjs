@@ -5,6 +5,7 @@ import { after, before, test } from 'node:test';
 
 import {
   gateVerdict,
+  jobRecord,
   publishPending,
   readGate,
   readRecords,
@@ -127,7 +128,7 @@ test('the request schema takes a kind and a list of repos, and nothing else', as
   assert.deepEqual(await validateQueueRequest({ kind: 'landing', repos: ['a', 'b'] }), []);
   assert.match(
     (await validateQueueRequest({ kind: 'merge', repos: ['a'] })).join('\n'),
-    /^kind: must be one of test-only, landing, audit/m,
+    /^kind: must be one of test-only, landing, audit, repro/m,
   );
   assert.match(
     (await validateQueueRequest({ kind: 'landing', repos: [] })).join('\n'),
@@ -155,6 +156,39 @@ test('the kind audit is a request kind, and a record takes every request kind an
     { $ref: 'https://example.invalid/ci-cd-queue-request.schema.json#/properties/kind' },
     { type: 'null' },
   ]);
+});
+
+test('a repro request names the job it reproduces, and no other request names one', async () => {
+  const job = EXAMPLE.job;
+  assert.deepEqual(await validateQueueRequest({ kind: 'repro', repos: ['a'], reproduces: job }), []);
+  assert.deepEqual(await validateQueueRequest({ kind: 'repro', repos: ['a'] }), [
+    'reproduces: is required: a repro request names the job it runs again in reproduces',
+  ]);
+  for (const kind of ['test-only', 'landing', 'audit']) {
+    assert.deepEqual(await validateQueueRequest({ kind, repos: ['a'], reproduces: job }), [
+      'reproduces: only a repro request names a job in reproduces',
+    ]);
+  }
+  assert.match(
+    (await validateQueueRequest({ kind: 'repro', repos: ['a'], reproduces: 'not-a-job' })).join('\n'),
+    /^reproduces: must match pattern/m,
+  );
+});
+
+test('every record holds reproduces: a job ID for a repro job, and null for every other', async () => {
+  assert.deepEqual(await validateQueueRecord({ ...EXAMPLE, kind: 'repro', reproduces: EXAMPLE.job }), []);
+  assert.match(
+    (await validateQueueRecord({ ...EXAMPLE, reproduces: 'not-a-job' })).join('\n'),
+    /^reproduces: must match pattern/m,
+  );
+  const fields = { job: EXAMPLE.job, verdict: 'error', started: new Date(0), finished: new Date(1), repos: [] };
+  assert.equal(jobRecord({ ...fields, kind: 'test-only' }).reproduces, null);
+  const repro = jobRecord({ ...fields, kind: 'repro', reproduces: EXAMPLE.job });
+  assert.equal(repro.reproduces, EXAMPLE.job);
+  assert.deepEqual(await validateQueueRecord(repro), []);
+  const rejected = rejectedRecord({ ...fields, kind: 'repro', error: 'the reason' });
+  assert.equal(rejected.reproduces, null);
+  assert.deepEqual(await validateQueueRecord(rejected), []);
 });
 
 test('readRecords gives no record for a missing directory, and every record in job-ID order', async () => {

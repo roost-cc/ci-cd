@@ -1,12 +1,15 @@
 // bin/ci queue repro on the machine where it runs (F-203 Design §4), with the
-// fake docker of fixtures/docker first on PATH.
+// fake docker of fixtures/docker first on PATH; and with --vm, the repro
+// request and the queue's repro job (F-203 Design §5), with the fake provider.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { JOB_ID, validateQueueRecord } from '../../lib/schemas.mjs';
+import { createFakeProvider } from './fake-provider.mjs';
 import { createRemotes, git, jobId } from './helpers.mjs';
 
 const CI = fileURLToPath(new URL('../../bin/ci', import.meta.url));
@@ -128,6 +131,231 @@ test('the repro of a record whose repo has no candidate (a merge conflict) stops
   assert.equal(code, 1);
   assert.match(output, /ran no gate.*alpha has no candidate/);
   assert.deepEqual(runs, []);
+});
+
+// --vm (F-203 Design §5): a repro request, and the queue's repro job. The
+// reproduced job is a landing, whose alpha candidate is a merge; the landing
+// moved each main, so main is no longer the recorded base.
+const LANDING = { kind: 'landing', repos: ['alpha', 'beta'] };
+
+let vm;
+let vmConfigFile;
+/** @type {import('../../lib/queue/records.mjs').QueueRecord} */
+let landed;
+before(async () => {
+  vm = await createRemotes(['alpha', 'beta']);
+  vmConfigFile = join(vm.dir, 'config.json');
+  await writeFile(vmConfigFile, JSON.stringify(vm.config));
+  const id = jobId(1);
+  vm.pushRequest('alpha', id, LANDING, { files: { 'a.txt': 'requested\n' } });
+  vm.pushRequest('beta', id, LANDING);
+  vm.advanceMain('alpha', { 'b.txt': 'landed\n' });
+  await vm.pollOnce();
+  landed = await vm.record(id);
+});
+after(() => vm.cleanup());
+
+/** Runs `bin/ci queue repro --vm` on the record file `file`; resolves to its exit code, its output and the new job ID. */
+function reproVm(file) {
+  const result = spawnSync(CI, ['queue', 'repro', '--config', vmConfigFile, '--vm', file], { encoding: 'utf8' });
+  const output = result.stdout + result.stderr;
+  return { code: result.status, output, id: /^queued repro job (\S+) of job /m.exec(output)?.[1] };
+}
+
+/** The record of `id` in the vm setting, checked against the record schema. */
+async function vmRecord(id) {
+  const value = await vm.record(id);
+  assert.ok(value, `job ${id} has a record`);
+  assert.deepEqual(await validateQueueRecord(value), []);
+  return value;
+}
+
+/** The provider's create calls. */
+const creates = (provider) => provider.calls.filter(([name]) => name === 'create');
+
+/**
+ * Pushes the request `request` as the job `id` to each repo of `commits`
+ * (repo → commit), as a client that is not the repro command does.
+ */
+function pushTag(id, request, commits) {
+  for (const [name, commit] of Object.entries(commits)) {
+    const remote = vm.remote(name);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'tag', '-a', '-m', JSON.stringify(request), 'r', commit], remote);
+    git(['update-ref', `refs/queue/${id}`, 'refs/tags/r'], remote);
+    git(['tag', '-d', 'r'], remote);
+  }
+}
+
+/** Each repo's recorded `requested` commit of the landed job, by repo. */
+const requestedOf = (record) => Object.fromEntries(record.repos.map(({ name, requested }) => [name, requested]));
+
+test('the record the --vm tests reproduce: a landing that landed, whose alpha candidate is a merge', () => {
+  const [alpha] = landed.repos;
+  assert.equal(landed.verdict, 'pass');
+  assert.equal(landed.landing.state, 'landed');
+  assert.notEqual(alpha.candidate, alpha.base);
+  assert.notEqual(alpha.candidate, alpha.requested);
+  assert.equal(git(['rev-parse', 'main'], vm.remote('alpha')), alpha.candidate);
+});
+
+test("--vm pushes a repro request on each repo's requested commit, prints the new job ID and exits 0", async () => {
+  const { code, output, id } = reproVm(join(vm.config.records_dir, `${landed.job}.json`));
+  assert.equal(code, 0, output);
+  assert.match(id, JOB_ID);
+  assert.equal(output, `queued repro job ${id} of job ${landed.job}\n`);
+  for (const { name, requested } of landed.repos) {
+    const remote = vm.remote(name);
+    assert.deepEqual(vm.queueRefs(name), [id]);
+    assert.equal(git(['cat-file', '-t', `refs/queue/${id}`], remote), 'tag');
+    assert.equal(git(['rev-parse', `refs/queue/${id}^{commit}`], remote), requested);
+    assert.equal(
+      git(['for-each-ref', '--format=%(contents)', `refs/queue/${id}`], remote),
+      `{"kind":"repro","repos":["alpha","beta"],"reproduces":"${landed.job}"}`,
+    );
+  }
+
+  // The next poll runs it on one VM with the record's image, not job.image,
+  // on the recorded candidates, and lands nothing.
+  const mains = landed.repos.map(({ name }) => git(['rev-parse', 'main'], vm.remote(name)));
+  const image = `${vm.config.job.image.split('@')[0]}@sha256:${'f'.repeat(64)}`;
+  const provider = createFakeProvider();
+  await vm.pollOnce({ job: { ...vm.config.job, image } }, provider);
+  const value = await vmRecord(id);
+  assert.equal(value.kind, 'repro');
+  assert.equal(value.reproduces, landed.job);
+  assert.equal(value.verdict, 'pass');
+  assert.equal(value.image, landed.image);
+  assert.notEqual(value.image, image);
+  assert.equal(value.reused_from, null);
+  assert.equal(value.landing, null);
+  assert.deepEqual(
+    value.repos.map(({ name, requested, base, candidate, tree }) => ({ name, requested, base, candidate, tree })),
+    landed.repos.map(({ name, requested, base, candidate, tree }) => ({ name, requested, base, candidate, tree })),
+  );
+  assert.deepEqual(creates(provider), [['create', vm.config.job.size]]);
+  const gates = provider.calls.filter(([name, , command]) => name === 'run' && / ci gate /.test(command));
+  assert.deepEqual(
+    gates.map(([, , command]) => command.split(' ').at(-5)),
+    [landed.image, landed.image],
+  );
+  assert.deepEqual(
+    landed.repos.map(({ name }) => git(['rev-parse', 'main'], vm.remote(name))),
+    mains,
+  );
+  assert.deepEqual(vm.queueRefs('alpha'), []);
+  assert.deepEqual(vm.queueRefs('beta'), []);
+
+  // On the VM, each repo's origin/main is the record's base, and HEAD is the candidate.
+  const work = join(vm.dir, 'vm-disk');
+  for (const { name, base, candidate, tree } of landed.repos) {
+    await mkdir(join(work, 'work'), { recursive: true });
+    await writeFile(join(work, 'work', `${name}.bundle`), provider.disks.get('vm-1').get(`/work/${name}.bundle`));
+    const [, , clone] = provider.calls.find(
+      ([call, , command]) => call === 'run' && command.startsWith(`git clone -q /work/${name}.bundle `),
+    );
+    execFileSync('sh', ['-c', clone.replaceAll('/work/', `${join(work, 'work')}/`)]);
+    const checkout = join(work, 'work', name);
+    assert.equal(git(['rev-parse', 'refs/remotes/origin/main'], checkout), base);
+    assert.notEqual(base, git(['rev-parse', 'main'], vm.remote(name)));
+    assert.equal(git(['rev-parse', 'HEAD'], checkout), candidate);
+    assert.equal(git(['rev-parse', 'HEAD^{tree}'], checkout), tree);
+  }
+});
+
+test('a repro job reuses no pass: it starts a VM though a passing record has the same image and trees', async () => {
+  const { id } = reproVm(join(vm.config.records_dir, `${landed.job}.json`));
+  const provider = createFakeProvider();
+  await vm.pollOnce({}, provider);
+  const value = await vmRecord(id);
+  assert.equal(value.verdict, 'pass');
+  assert.equal(value.image, vm.config.job.image);
+  assert.equal(value.reused_from, null);
+  assert.deepEqual(creates(provider), [['create', vm.config.job.size]]);
+});
+
+test('--vm of a record that ran no gate stops and pushes no request', async () => {
+  const rejected = { ...landed, verdict: 'rejected', image: null, artifacts: null, landing: null };
+  const file = join(vm.dir, 'rejected.json');
+  await writeFile(file, JSON.stringify(rejected));
+  const { code, output } = reproVm(file);
+  assert.equal(code, 1);
+  assert.match(output, /ran no gate, so there is nothing to reproduce: the record has no image/);
+  assert.deepEqual(vm.queueRefs('alpha'), []);
+});
+
+test('a repro request ends with verdict error and says why: no record, no gate, other repos, other commits', async () => {
+  const noGate = jobId(50);
+  await writeFile(
+    join(vm.config.records_dir, `${noGate}.json`),
+    JSON.stringify({ ...landed, job: noGate, verdict: 'rejected', image: null, artifacts: null, landing: null }),
+  );
+  const requested = requestedOf(landed);
+  const mains = {
+    alpha: git(['rev-parse', 'main'], vm.remote('alpha')),
+    beta: git(['rev-parse', 'main'], vm.remote('beta')),
+  };
+  const cases = [
+    [jobId(61), { reproduces: jobId(49) }, requested, `job ${jobId(49)} has no record in records_dir`],
+    [
+      jobId(62),
+      { reproduces: noGate },
+      requested,
+      `job ${noGate} ran no gate, so there is nothing to reproduce: the record has no image (verdict rejected)`,
+    ],
+    [
+      jobId(63),
+      { reproduces: landed.job, repos: ['alpha'] },
+      { alpha: requested.alpha },
+      `the request's repos are alpha, and job ${landed.job}'s are alpha, beta`,
+    ],
+    [
+      jobId(64),
+      { reproduces: landed.job },
+      mains,
+      `alpha: the request names ${mains.alpha}, and job ${landed.job}'s record ${requested.alpha}`,
+    ],
+  ];
+  for (const [id, fields, commits] of cases) {
+    pushTag(id, { kind: 'repro', repos: Object.keys(commits), ...fields }, commits);
+  }
+  const provider = createFakeProvider();
+  await vm.pollOnce({}, provider);
+  for (const [id, fields, , error] of cases) {
+    const value = await vmRecord(id);
+    assert.equal(value.verdict, 'error', id);
+    assert.equal(value.error, error);
+    assert.equal(value.kind, 'repro');
+    assert.equal(value.reproduces, fields.reproduces);
+    assert.equal(value.image, null);
+    assert.equal(value.artifacts, null);
+  }
+  assert.deepEqual(creates(provider), []);
+  assert.deepEqual(vm.queueRefs('alpha'), []);
+});
+
+test("a repro request whose job's candidate ref is gone or names another commit ends with verdict error", async () => {
+  const ref = `refs/candidates/${landed.job}`;
+  const [alpha, beta] = landed.repos;
+  const betaClone = join(vm.config.work_dir, 'repos', 'beta.git');
+  const alphaClone = join(vm.config.work_dir, 'repos', 'alpha.git');
+
+  git(['update-ref', '-d', ref], betaClone);
+  const gone = jobId(71);
+  pushTag(gone, { kind: 'repro', repos: ['alpha', 'beta'], reproduces: landed.job }, requestedOf(landed));
+  await vm.pollOnce();
+  assert.equal((await vmRecord(gone)).error, `beta: ${ref} is gone from the queue's bare clone`);
+  git(['update-ref', ref, beta.candidate], betaClone);
+
+  git(['update-ref', ref, alpha.base], alphaClone);
+  const moved = jobId(72);
+  pushTag(moved, { kind: 'repro', repos: ['alpha', 'beta'], reproduces: landed.job }, requestedOf(landed));
+  const provider = createFakeProvider();
+  await vm.pollOnce({}, provider);
+  const value = await vmRecord(moved);
+  assert.equal(value.verdict, 'error');
+  assert.equal(value.error, `alpha: ${ref} names ${alpha.base}, not the record's ${alpha.candidate}`);
+  assert.deepEqual(creates(provider), []);
+  git(['update-ref', ref, alpha.candidate], alphaClone);
 });
 
 test('the repro stops and names the repo when the rebuilt tree is not the record tree', async () => {

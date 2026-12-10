@@ -14,6 +14,7 @@
     "finished",
     "image",
     "reused_from",
+    "reproduces",
     "repos",
     "landing",
     "artifacts"
@@ -51,6 +52,10 @@
     },
     "reused_from": {
       "title": "The earlier job whose passing record this job reuses; null when the job ran its own gates.",
+      "anyOf": [{ "$ref": "#/$defs/job-id" }, { "type": "null" }]
+    },
+    "reproduces": {
+      "title": "The job that a repro job ran again; null for every other kind.",
       "anyOf": [{ "$ref": "#/$defs/job-id" }, { "type": "null" }]
     },
     "repos": {

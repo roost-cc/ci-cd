@@ -123,14 +123,14 @@ test('bin/ci queue --help prints the queue usage', () => {
   const { code, output } = ci('queue', '--help');
   assert.equal(code, 0);
   const usage =
-    'Usage:\n  bin/ci queue serve --config <path> [--once]\n  bin/ci queue repro --config <path> <record>\n';
+    'Usage:\n  bin/ci queue serve --config <path> [--once]\n  bin/ci queue repro --config <path> [--vm] <record>\n';
   assert.equal(output, usage);
 });
 
 test('bin/ci help names the queue commands', () => {
   const { output } = ci('help');
   assert.match(output, /^ {2}bin\/ci queue serve --config <path> \[--once\]$/m);
-  assert.match(output, /^ {2}bin\/ci queue repro --config <path> <record>$/m);
+  assert.match(output, /^ {2}bin\/ci queue repro --config <path> \[--vm\] <record>$/m);
 });
 
 test('bin/ci queue serve refuses a config that leaves out a key, and names it', async () => {
@@ -186,6 +186,7 @@ test('bin/ci queue serve stops on an unknown provider kind and names the known k
 
 test('bin/ci queue serve needs --config and knows no other option', () => {
   assert.match(ci('queue', 'serve').output, /queue serve requires --config/);
+  assert.match(ci('queue', 'serve', '--config', CONFIG_FILE, '--vm').output, /Unknown option: --vm/);
   assert.match(ci('queue', 'serve', '--config', CONFIG_FILE, '--target', 'x').output, /Unknown option: --target/);
   assert.match(ci('queue', 'start').output, /Unknown queue command: start/);
 });

@@ -50,12 +50,14 @@ test('a test-only request in two repos runs on one VM and ends with a published 
     `docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/${repo} -e CI_ARTIFACTS_DIR=/artifacts/${repo} ${image} ci gate --mode full`;
   const value = await record(id);
   const [alpha, beta] = value.repos;
+  const clone = ({ name, candidate, base }) =>
+    `git clone -q /work/${name}.bundle /work/${name} && git -C /work/${name} checkout -q ${candidate} && git -C /work/${name} update-ref refs/remotes/origin/main ${base}`;
   assert.deepEqual(jobCalls(provider), [
     ['create', 'gate'],
     ['run', 'vm-1', 'cat > /work/alpha.bundle'],
-    ['run', 'vm-1', `git clone -q /work/alpha.bundle /work/alpha && git -C /work/alpha checkout -q ${alpha.candidate}`],
+    ['run', 'vm-1', clone(alpha)],
     ['run', 'vm-1', 'cat > /work/beta.bundle'],
-    ['run', 'vm-1', `git clone -q /work/beta.bundle /work/beta && git -C /work/beta checkout -q ${beta.candidate}`],
+    ['run', 'vm-1', clone(beta)],
     ['run', 'vm-1', docker('alpha')],
     ['run', 'vm-1', docker('beta')],
     ['collect', 'vm-1', '/artifacts', artifacts],
@@ -97,7 +99,8 @@ test("the bundle that reaches the VM clones and checks out the candidate, with m
   const main = setup.advanceMain('alpha', { 'b.txt': 'b\n' });
   const provider = createFakeProvider();
   await setup.pollOnce({}, provider);
-  const { candidate } = (await record(id)).repos[0];
+  const { candidate, base } = (await record(id)).repos[0];
+  assert.equal(base, main);
 
   const bundle = join(setup.dir, 'alpha.bundle');
   await writeFile(bundle, provider.disks.get('vm-1').get('/work/alpha.bundle'));
@@ -105,6 +108,7 @@ test("the bundle that reaches the VM clones and checks out the candidate, with m
   // The command that runs on the VM.
   git(['clone', '-q', bundle, work]);
   git(['-C', work, 'checkout', '-q', candidate]);
+  git(['-C', work, 'update-ref', 'refs/remotes/origin/main', base]);
   assert.equal(git(['rev-parse', 'HEAD'], work), candidate);
   assert.equal(git(['rev-parse', 'origin/main'], work), main);
   assert.deepEqual((await readdir(work)).sort(), ['.git', 'a.txt', 'b.txt']);
@@ -198,7 +202,12 @@ function runPrepared(provider, { stopping = new AbortController().signal, timeou
     git,
     pool: createVmPool(provider, { log: () => {} }),
     provider,
-    prepared: { job: { id: jobId(1), kind: 'test-only' }, started: new Date(), candidates: [candidate] },
+    prepared: {
+      job: { id: jobId(1), kind: 'test-only' },
+      started: new Date(),
+      candidates: [candidate],
+      image: config.job.image,
+    },
     stopping,
     log: () => {},
   });
