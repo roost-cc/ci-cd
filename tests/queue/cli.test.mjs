@@ -122,11 +122,15 @@ test('a --once run whose only job waits for a VM slot past its limit ends with t
 test('bin/ci queue --help prints the queue usage', () => {
   const { code, output } = ci('queue', '--help');
   assert.equal(code, 0);
-  assert.equal(output, 'Usage:\n  bin/ci queue serve --config <path> [--once]\n');
+  const usage =
+    'Usage:\n  bin/ci queue serve --config <path> [--once]\n  bin/ci queue repro --config <path> <record>\n';
+  assert.equal(output, usage);
 });
 
-test('bin/ci help names the queue command', () => {
-  assert.match(ci('help').output, /bin\/ci queue serve --config <path> \[--once\]/);
+test('bin/ci help names the queue commands', () => {
+  const { output } = ci('help');
+  assert.match(output, /^ {2}bin\/ci queue serve --config <path> \[--once\]$/m);
+  assert.match(output, /^ {2}bin\/ci queue repro --config <path> <record>$/m);
 });
 
 test('bin/ci queue serve refuses a config that leaves out a key, and names it', async () => {
@@ -184,4 +188,13 @@ test('bin/ci queue serve needs --config and knows no other option', () => {
   assert.match(ci('queue', 'serve').output, /queue serve requires --config/);
   assert.match(ci('queue', 'serve', '--config', CONFIG_FILE, '--target', 'x').output, /Unknown option: --target/);
   assert.match(ci('queue', 'start').output, /Unknown queue command: start/);
+});
+
+test('bin/ci queue repro needs --config and one record, and takes no --once', () => {
+  const repro = (...args) => ci('queue', 'repro', ...args).output;
+  assert.match(repro('r.json'), /queue repro requires --config/);
+  assert.match(repro('--config', CONFIG_FILE), /queue repro requires a record/);
+  assert.match(repro('--config', CONFIG_FILE, '--once', 'r.json'), /Unknown option: --once/);
+  assert.match(repro('--config', CONFIG_FILE, 'a.json', 'b.json'), /Unknown argument: b\.json/);
+  assert.match(repro('--config', CONFIG_FILE, 'missing.json'), /queue record not found: missing\.json/);
 });

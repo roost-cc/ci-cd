@@ -471,7 +471,12 @@ bin/ci run test --config .ci-cd.json --target ci --platform linux/amd64
 bin/ci gate --config .ci-cd.json --target local --platform linux/amd64
 bin/ci check HEAD --target local --platform linux/amd64
 bin/ci vulns --working-directory . --fail-on high
+bin/ci queue serve --config queue.json
+bin/ci queue repro --config queue.json records/<job-id>.json
 ```
+
+`queue serve` and `queue repro` are the gate queue and the run of a recorded
+job; see [Queue](#queue) and [Reproducing a job](#reproducing-a-job).
 
 `gate` is the pre-push gate entry point. It runs the fast subset of the
 lifecycle — `lint`, `typecheck`, and `test`, in that order — restricted to the
@@ -1235,7 +1240,11 @@ can provide them without the core runner knowing which system invoked it.
 
 ```sh
 bin/ci queue serve --config <path> [--once]
+bin/ci queue repro --config <path> <record>
 ```
+
+`queue repro` runs a recorded job again; see
+[Reproducing a job](#reproducing-a-job).
 
 `queue serve` starts the gate queue: a service that tests each change on its
 merge result before it lands. At each poll it audits each repo's `main` and
@@ -1525,6 +1534,43 @@ record's `finished`. It logs
 never removes a record, and the record keeps its `artifacts` path. A directory
 whose job has no record belongs to a job that runs or will run again, and
 stays. An entry whose name is not a job ID stays.
+
+### Reproducing a job
+
+```sh
+bin/ci queue repro --config <path> <record>
+```
+
+`queue repro` runs a recorded job again on the machine where it runs, with the
+record's image, on a checkout of each repo whose tree is the record's `tree`.
+`<record>` is the path of a job record: the queue's copy or the published one.
+The machine needs `git`, `docker` and read access to the config's repo URLs.
+
+1. It checks the record against `schema/ci-cd-queue-record.schema.json`. If the
+   record has no `image`, or a repo's `base`, `requested`, `candidate` or `tree`
+   is `null`, the job ran no gate (a rejected request or a merge conflict), and
+   the command stops and says so.
+2. It makes a run directory, `<tmpdir>/ci-cd-repro-<job-id>-XXXXXX`, and prints
+   it.
+3. For each repo, it fetches `base` and `requested` by commit ID into a bare
+   clone, `<run>/repos/<name>.git`. It rebuilds the candidate from the record:
+   `requested` or `base` when the record's `candidate` is one of them, and
+   otherwise the merge of the two, made by the queue's own merge code. If the
+   rebuilt tree is not the record's `tree`, the command stops and names the
+   repo. A rebuilt merge commit has another commit ID than the queue's, because
+   its date differs; the tree is what the gate tests.
+4. It sets the bare clone's `main` to `base`, clones it into
+   `<run>/work/<name>` and checks out the candidate, so the gate's base lookup
+   finds the recorded `base` as `origin/main`, as on the queue's VM.
+5. For each repo, in `repos` order, it runs the queue's own gate command,
+   `docker run … <image> ci gate --mode full`, with `<run>/work` and
+   `<run>/artifacts` as the host directories. The output goes to the terminal
+   and to `<run>/artifacts/<name>.log`.
+6. It reads each repo's `gate.json` as the queue does, prints
+   `job <id>: the repro's verdict is <verdict>; artifacts in <run>/artifacts`,
+   and exits 0 for `pass` and 1 otherwise.
+
+The command keeps the run directory; remove it when you are done with it.
 
 ### The queue config
 
