@@ -9,6 +9,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createGit } from '../../lib/queue/git.mjs';
+import { readRecords } from '../../lib/queue/records.mjs';
 import { requestRepro } from '../../lib/queue/repro.mjs';
 import { JOB_ID, validateQueueRecord } from '../../lib/schemas.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
@@ -194,11 +195,12 @@ const creates = (provider) => provider.calls.filter(([name]) => name === 'create
 
 /**
  * Pushes the request `request` as the job `id` to each repo of `commits`
- * (repo → commit), as a client that is not the repro command does.
+ * (repo → commit) of the setting `on`, as a client that is not the repro
+ * command does.
  */
-function pushTag(id, request, commits) {
+function pushTag(id, request, commits, on = vm) {
   for (const [name, commit] of Object.entries(commits)) {
-    const remote = vm.remote(name);
+    const remote = on.remote(name);
     git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'tag', '-a', '-m', JSON.stringify(request), 'r', commit], remote);
     git(['update-ref', `refs/queue/${id}`, 'refs/tags/r'], remote);
     git(['tag', '-d', 'r'], remote);
@@ -466,6 +468,77 @@ test("a repro request whose job's candidate ref is gone or names another commit 
   assert.equal(value.error, `alpha: ${ref} names ${alpha.base}, not the record's ${alpha.candidate}`);
   assert.deepEqual(creates(provider), []);
   git(['update-ref', ref, alpha.candidate], alphaClone);
+});
+
+test('reproBundleContainsBaseAfterMainRewrite: after main is rewritten, the VM clone of each candidate shape has its recorded base', async () => {
+  const one = await createRemotes(['alpha']);
+  try {
+    const remote = one.remote('alpha');
+    const testOnly = { kind: 'test-only', repos: ['alpha'] };
+    const start = git(['rev-parse', 'main'], remote);
+    await one.pollOnce();
+    // A commit on top of main: the candidate is the requested commit.
+    one.pushRequest('alpha', jobId(1), testOnly, { files: { 'ff.txt': 'ff\n' } });
+    await one.pollOnce();
+    // A commit main already contains: the candidate is the base (Decision B3).
+    pushTag(jobId(2), testOnly, { alpha: start }, one);
+    await one.pollOnce();
+    // A commit on an older main: the candidate is a merge.
+    one.pushRequest('alpha', jobId(3), testOnly, { files: { 'merge.txt': 'merge\n' } });
+    one.advanceMain('alpha', { 'main.txt': 'main\n' });
+    await one.pollOnce();
+    // Two direct pushes: the first commit's audit candidate comes before its base.
+    const first = one.advanceMain('alpha', { 'one.txt': '1\n' });
+    one.advanceMain('alpha', { 'two.txt': '2\n' });
+    await one.pollOnce();
+
+    const records = await readRecords(one.config.records_dir);
+    const audited = records.find(({ kind, repos }) => kind === 'audit' && repos[0].requested === first);
+    const ancestor = (older, newer) =>
+      spawnSync('git', ['merge-base', '--is-ancestor', older, newer], { cwd: remote }).status === 0;
+    // [the candidate shape, the reproduced record, what makes the shape]
+    const cases = [
+      [
+        'fast forward',
+        await one.record(jobId(1)),
+        ({ requested, candidate, base }) => candidate === requested && candidate !== base,
+      ],
+      ['main contains the commit', await one.record(jobId(2)), ({ candidate, base }) => candidate === base],
+      ['merge', await one.record(jobId(3)), ({ requested, candidate, base }) => ![requested, base].includes(candidate)],
+      [
+        'repro_vm_keeps_recorded_audit_base_after_main_rewrite',
+        audited,
+        ({ candidate, base }) => candidate !== base && ancestor(candidate, base),
+      ],
+    ];
+    // main is rewritten to its first commit: no base but the first is on main now.
+    git(['update-ref', 'refs/heads/main', start], remote);
+
+    for (const [index, [shape, source, holds]] of cases.entries()) {
+      assert.equal(source.verdict, 'pass', shape);
+      const [repo] = source.repos;
+      assert.ok(holds(repo), `${shape}: ${JSON.stringify(repo)}`);
+      const id = jobId(20 + index);
+      pushTag(id, { kind: 'repro', repos: ['alpha'], reproduces: source.job }, { alpha: repo.requested }, one);
+      const provider = createFakeProvider();
+      await one.pollOnce({}, provider);
+      assert.equal((await one.record(id)).verdict, 'pass', shape);
+
+      const work = join(one.dir, `vm-disk-${index}`, 'work');
+      await mkdir(work, { recursive: true });
+      await writeFile(join(work, 'alpha.bundle'), provider.disks.get('vm-1').get('/work/alpha.bundle'));
+      const [, , clone] = provider.calls.find(
+        ([call, , command]) => call === 'run' && command.startsWith('git clone -q /work/alpha.bundle '),
+      );
+      const replayed = spawnSync('sh', ['-c', clone.replaceAll('/work/', `${work}/`)], { encoding: 'utf8' });
+      assert.equal(replayed.status, 0, `${shape}: ${replayed.stderr}`);
+      const checkout = join(work, 'alpha');
+      assert.equal(git(['rev-parse', 'refs/remotes/origin/main'], checkout), repo.base, shape);
+      assert.equal(git(['rev-parse', 'HEAD'], checkout), repo.candidate, shape);
+    }
+  } finally {
+    await one.cleanup();
+  }
 });
 
 test('requestReproKeepsFailedSendRecoverable: a send that fails after a repo got the request names the job and those repos', async () => {

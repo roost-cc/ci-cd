@@ -1352,11 +1352,12 @@ even when the reproduced job was a landing.
 **The run.** One VM runs the whole job:
 
 1. The queue asks the provider for a VM of `job.size`.
-2. For each repo, it streams `git bundle create - refs/candidates/<job-id> main`
+2. For each repo, it streams `git bundle create - refs/candidates/<job-id> main <base>`
    into `cat > /work/<repo>.bundle` on the VM, then runs
    `git clone -q /work/<repo>.bundle /work/<repo> && git -C /work/<repo> checkout -q <candidate> && git -C /work/<repo> update-ref refs/remotes/origin/main <base>`.
    The bundle carries `main`'s whole history, which the gate's base lookup
-   needs, and the VM needs no access to the forge. The clone's `origin/main` is
+   needs, and the `base`, which a rewritten `main` may no longer contain. The
+   VM needs no access to the forge. The clone's `origin/main` is
    the repo's `base`, the `main` the candidate was built on; for a `repro` job,
    the recorded `base`, so the coverage stage measures the same changed lines. All the candidates sit side
    by side under `/work`, so one repo's tests can reach another repo of the set
