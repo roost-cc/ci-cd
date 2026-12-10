@@ -102,9 +102,12 @@
       "required": ["state", "steps"],
       "additionalProperties": false,
       "properties": {
-        "state": { "enum": ["landed", "stopped"] },
+        "state": {
+          "title": "landed: every step that the job needed is pushed. partial: a lease refused a push after a step was pushed, and the job's test again did not pass; the record's verdict is that test's, and nothing is reverted.",
+          "enum": ["landed", "partial"]
+        },
         "steps": {
-          "title": "One step per repo, in the request's order, as the landing journal holds them.",
+          "title": "The steps of the landing journal, in the order the queue took them: one per repo whose candidate is not its main, in the request's order, and after a refused lease, the steps of the job's test again on the new main. Empty when main already contained every requested commit.",
           "type": "array",
           "items": {
             "description": "a landing step holds repo, old_main, new and state",
@@ -115,7 +118,10 @@
               "repo": { "type": "string", "minLength": 1 },
               "old_main": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" },
               "new": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" },
-              "state": { "enum": ["pending", "pushed"] }
+              "state": {
+                "title": "pending: not pushed yet. pushed: main is new. refused: the lease refused the push, because main moved since the job tested it.",
+                "enum": ["pending", "pushed", "refused"]
+              }
             }
           }
         }

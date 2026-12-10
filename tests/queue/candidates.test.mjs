@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { buildCandidate } from '../../lib/queue/candidates.mjs';
@@ -85,6 +86,25 @@ test('an audit job of a commit two commits under main is that commit, with no me
     tree: git(['rev-parse', `${requested}^{tree}`], clone()),
   });
   assert.equal(git(['rev-parse', `refs/candidates/${id}`], clone()), requested);
+  // Every commit in the clone is on main: the build made none.
+  assert.equal(git(['rev-list', '--all', '--not', 'main'], clone()), '');
+});
+
+test('a commit that main already contains gets main as its candidate, with no merge commit', async () => {
+  const id = jobId(1);
+  const requested = setup.pushRequest('alpha', id, { kind: 'landing', repos: ['alpha'] }, { files: { 'a.txt': 'a\n' } });
+  // The commit reaches main, and main moves past it.
+  git(['push', '-q', setup.remote('alpha'), `${requested}:refs/heads/main`], join(setup.dir, 'clients', 'alpha'));
+  const main = setup.advanceMain('alpha', { 'b.txt': 'b\n' });
+  const { candidate } = await build(id);
+  assert.deepEqual(candidate, {
+    name: 'alpha',
+    requested,
+    base: main,
+    candidate: main,
+    tree: git(['rev-parse', `${main}^{tree}`], clone()),
+  });
+  assert.equal(git(['rev-parse', `refs/candidates/${id}`], clone()), main);
   // Every commit in the clone is on main: the build made none.
   assert.equal(git(['rev-list', '--all', '--not', 'main'], clone()), '');
 });

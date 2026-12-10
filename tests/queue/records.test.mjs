@@ -78,6 +78,25 @@ for (const [kind, { make, error }] of Object.entries(GATE_FILES)) {
   });
 }
 
+test('a landing is landed or partial, and a step is pending, pushed or refused', async () => {
+  const sha = (digit) => digit.repeat(40);
+  const step = (repo, state) => ({ repo, old_main: sha('1'), new: sha('2'), state });
+  const landing = (state, steps) => ({ ...EXAMPLE, kind: 'landing', landing: { state, steps } });
+  const rolledForward = [step('alpha', 'pushed'), step('beta', 'refused'), step('beta', 'pushed')];
+  assert.deepEqual(await validateQueueRecord(landing('landed', rolledForward)), []);
+  assert.deepEqual(await validateQueueRecord(landing('landed', [])), []);
+  const partial = landing('partial', [step('alpha', 'pushed'), step('beta', 'refused')]);
+  assert.deepEqual(await validateQueueRecord({ ...partial, verdict: 'fail' }), []);
+  assert.match(
+    (await validateQueueRecord(landing('stopped', [step('alpha', 'pushed')]))).join('\n'),
+    /^landing\.state: must be one of landed, partial/m,
+  );
+  assert.match(
+    (await validateQueueRecord(landing('landed', [step('alpha', 'skipped')]))).join('\n'),
+    /^landing\.steps\[0\]\.state: must be one of pending, pushed, refused/m,
+  );
+});
+
 test('a rejected record matches the record schema', async () => {
   const record = rejectedRecord({
     job: EXAMPLE.job,

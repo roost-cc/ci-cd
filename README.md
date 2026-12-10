@@ -1307,8 +1307,10 @@ it.
 
 **The candidate.** For each repo of the job, the queue fetches `main` into the
 repo's bare clone. For an `audit` job, the candidate is the requested commit.
-Otherwise, if `main` is an ancestor of the requested commit, the
-candidate is that commit, and landing it is a fast forward. Otherwise the queue
+Otherwise, if `main` already contains the requested commit, the candidate is
+`main` itself, and landing it pushes nothing. If `main` is an ancestor of the
+requested commit, the candidate is that commit, and landing it is a fast
+forward. Otherwise the queue
 makes a merge commit without a worktree: `git merge-tree --write-tree` gives
 the tree (git 2.38 or later), and `git commit-tree` makes a commit whose
 parents are `main` and the requested commit, as `ci-cd queue
@@ -1394,9 +1396,14 @@ record. Every property is always present, `null` when it does not apply:
 - `gate` is the repo's whole `gate.json` (see
   [Reports and the gate result](#reports-and-the-gate-result)).
 - `landing` is `null` for a test-only or audit job and for a landing job that
-  did not pass. For a landing job that passed, it is
-  `{ "state": "landed" | "stopped", "steps": [...] }`, with the steps of the
-  landing journal (see [Landing](#landing)).
+  landed nothing. Otherwise it is
+  `{ "state": "landed" | "partial", "steps": [...] }`, with the steps of the
+  landing journal (see [Landing](#landing)). A step's `state` is `pending`,
+  `pushed` or `refused`. `landed`: every step that the job needed is pushed;
+  a record with a `refused` step and `landed` state rolled forward. `partial`:
+  a lease refused a push after a step was pushed, and the job's test again did
+  not pass. Its verdict (`fail` or `error`) is that test's, and the pushed steps
+  stay on `main`.
 
 ### Landing
 
@@ -1406,10 +1413,11 @@ the job's refs.
 
 1. Before the first push, the queue writes the landing journal,
    `<work_dir>/journal/<job-id>.json`: the job's record so far, and one step per
-   repo in `repos` order, `{ "repo", "old_main", "new", "state": "pending" }`.
-   `old_main` is the `main` the job tested, and `new` is the candidate. The
-   queue rewrites the journal after each step, to a temporary file that it then
-   renames.
+   repo whose candidate is not its `main`, in `repos` order,
+   `{ "repo", "old_main", "new", "state": "pending" }`. `old_main` is the `main`
+   the job tested, and `new` is the candidate. A landing with no step lands at
+   once, with `landing.steps` empty. The queue rewrites the journal after each
+   step, to a temporary file that it then renames.
 2. For each pending step, the queue checks with `git ls-remote` whether the
    remote `main` already is `new`; if it is, the step is `pushed`. Otherwise it
    runs:
@@ -1424,19 +1432,36 @@ the job's refs.
    push. The queue tries a transient failure again, up to `push.attempts` times,
    `push.backoff_seconds` apart. If every attempt fails, the journal stays as it
    is, and the next poll goes on from it.
-4. If a lease is refused before any step is pushed, nothing landed: the queue
-   removes the journal, and the next poll tests the job again on the new
-   `main`. The job keeps its place in the queue.
-5. If a lease is refused after a step is pushed, the landing has **stopped**.
-   The record's `landing.state` is `stopped`. The queue publishes the record,
-   keeps the journal and the job's refs, and lands no other job until someone
-   removes the journal. It logs the journal's path at each poll.
-6. When every step is pushed, the record's `landing.state` is `landed`, and the
-   queue removes the journal.
+4. If a lease is refused, before or after an earlier step was pushed, the
+   queue rolls the landing forward. It sets the step's `state` to `refused`,
+   drops the pending steps after it, rewrites the journal, and keeps the job's
+   refs. The journal now waits for the job's test again. The queue logs
+   `job <id>: <repo>: the lease refused the push: main moved since the job tested it; the queue tests the job again on the new main before any other landing`.
+5. At the next poll, the queue tests the job again: it builds the candidates of
+   every repo of the job on the new `main`, one job at a time, and runs the job.
+   A repo that landed already has `main` as its candidate. The job keeps its ID
+   and its refs.
+   - If the test passes, or reuses a pass, the queue writes a new journal: the
+     old journal's steps, then one pending step for each repo whose candidate is
+     not its `main`. It lands that journal as in items 2 and 3.
+   - Any other end (a merge conflict, `fail` or `error`) writes the record of
+     that test. If a step was pushed, `landing` is
+     `{ "state": "partial", "steps": [...] }` with the journal's steps;
+     otherwise `landing` is `null`, because nothing landed. Nothing is
+     reverted.
+6. When every step is pushed, the record's `landing.state` is `landed`.
+
+A landing that ends writes the job's record, then removes the journal, then
+deletes the job's refs. A lease refused again during a roll-forward starts
+another test; there is no limit.
 
 At each poll, and so at each start, the queue reads every journal before it
-starts any new landing, and goes on from the first pending step of a landing
-that has not ended.
+starts any new landing. A journal whose job has no record holds the landing
+slot: no other landing job starts while one exists, and test-only and audit
+jobs run beside it. The queue goes on from the first such journal: it tests
+the job again if the journal waits for that, and otherwise pushes its first
+pending step. A queue that stops during the test keeps the journal, and the
+next start tests the job again.
 
 ### Audit
 
