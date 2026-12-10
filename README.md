@@ -1345,9 +1345,10 @@ Its candidates are that record's repos, and its image is that record's
 `refs/candidates/<reproduced job>` must still name the recorded candidate; the
 queue copies it to `refs/candidates/<job-id>`. The job ends with verdict
 `error`, and `error` says which, when the record is missing, is not JSON or
-is not a queue record, when it ran no gate, when the request's repos or commits are not the record's, or when a
-candidate ref is gone or names another commit. A `repro` job lands nothing,
-even when the reproduced job was a landing.
+is not a queue record, when it ran no gate, when the request's repos or
+commits are not the record's, or when a candidate ref is gone or names another
+commit. A `repro` job lands nothing, even when the reproduced job was a
+landing.
 
 **The run.** One VM runs the whole job:
 
