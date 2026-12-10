@@ -133,6 +133,23 @@ test('the repro of a record whose repo has no candidate (a merge conflict) stops
   assert.deepEqual(runs, []);
 });
 
+test('the repro of a repo whose candidate is its base (main already contained the commit) runs on the base', async () => {
+  const [alpha, beta] = record.repos;
+  const remote = setup.remote('alpha');
+  const contained = {
+    ...alpha,
+    requested: git(['rev-parse', `${alpha.base}^`], remote),
+    candidate: alpha.base,
+    tree: git(['rev-parse', `${alpha.base}^{tree}`], remote),
+  };
+  const { code, output, runs } = await repro(await recordAt('contained', { ...record, repos: [contained, beta] }));
+  assert.equal(code, 0, output);
+  assert.deepEqual(runs, [
+    `alpha ${record.image} ${contained.tree} ${alpha.base}`,
+    `beta ${record.image} ${beta.tree} ${beta.base}`,
+  ]);
+});
+
 // --vm (F-203 Design §5): a repro request, and the queue's repro job. The
 // reproduced job is a landing, whose alpha candidate is a merge; the landing
 // moved each main, so main is no longer the recorded base.
