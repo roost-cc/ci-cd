@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
-import { journalPath } from '../../lib/queue/landing.mjs';
+import { journalPath, readJournals } from '../../lib/queue/landing.mjs';
 import { writeJsonAtomic } from '../../lib/queue/records.mjs';
 import { validateQueueRecord } from '../../lib/schemas.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
@@ -324,6 +325,13 @@ test('a journal left beside a landed record is removed at the next start', async
   assert.equal(await journal(id), null);
   assert.equal(main('alpha'), landed);
   assert.deepEqual(await setup.record(id), value);
+});
+
+test('a journal that a landing removes while the queue reads the journals is skipped', async () => {
+  // A dangling link is a journal that is listed and then gone when it is read.
+  await mkdir(join(setup.config.work_dir, 'journal'), { recursive: true });
+  await symlink(join(setup.dir, 'gone.json'), journalPath(setup.config, jobId(1)));
+  assert.deepEqual(await readJournals(setup.config), []);
 });
 
 test('a landing job whose gate fails lands nothing', async () => {
