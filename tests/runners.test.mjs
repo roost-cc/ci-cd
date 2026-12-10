@@ -4,9 +4,18 @@
 // gives it; no git variable points at a real repo. tests/run.test.mjs stops
 // tests/run.sh on a signal, and a nested `node --test` in it runs its files.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, test } from 'node:test';
@@ -42,6 +51,64 @@ for (const tier of ['test:unit', 'test:e2e']) {
     assert.deepEqual(seen, []);
   });
 }
+
+// Review round 2: tests/node-test.sh puts the checkout path into its coverage
+// globs, so each glob character in it must match itself. Each row is a small
+// checkout in a directory of that name. Its test imports one file of each
+// kind, and the report must name the product file only. "../other" is outside
+// the checkout.
+const CHECKOUT_NAMES = [
+  'plain',
+  'with space',
+  '[copy]',
+  'star*',
+  'question?',
+  'brace{copy}',
+  '{a,b}',
+  'paren(x)',
+  '+(x)',
+  'a,b',
+];
+const MINI_FILES = {
+  'src/math.js': 'export const one = 1;\n',
+  'tests/helper.mjs': 'export const two = 2;\n',
+  'node_modules/m/index.js': 'export const three = 3;\n',
+  '../other/x.js': 'export const four = 4;\n',
+  'tests/math.test.mjs': [
+    "import { test } from 'node:test';",
+    "import { one } from '../src/math.js';",
+    "import { two } from './helper.mjs';",
+    "import { three } from '../node_modules/m/index.js';",
+    "import { four } from '../../other/x.js';",
+    "test('sum', () => { if (one + two + three + four !== 10) throw new Error('sum'); });",
+    '',
+  ].join('\n'),
+};
+
+describe('coverage handles glob characters in the checkout path', { concurrency: true }, () => {
+  for (const name of CHECKOUT_NAMES) {
+    test(name, (t) => {
+      const root = join(tempDir(t, 'ci-cd-checkout-glob-'), `ci-cd ${name}`);
+      for (const [file, text] of Object.entries(MINI_FILES)) {
+        mkdirSync(dirname(join(root, file)), { recursive: true });
+        writeFileSync(join(root, file), text);
+      }
+      writeFileSync(join(root, 'package.json'), '{ "type": "module" }\n');
+      symlinkSync(join(ROOT, 'tests', 'node-test.sh'), join(root, 'tests', 'node-test.sh'));
+      const result = spawnSync('sh', [join(root, 'tests', 'node-test.sh'), 'probe', 'tests/math.test.mjs'], {
+        cwd: root,
+        env: ENV,
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.match(result.stdout, /ℹ pass 1/);
+      const files = readFileSync(join(root, 'reports', 'probe.lcov'), 'utf8')
+        .split('\n')
+        .filter((line) => line.startsWith('SF:'));
+      assert.deepEqual(files, ['SF:src/math.js']);
+    });
+  }
+});
 
 // tests/run.test.mjs behaves as it did when a shell ran tests/run.sh. Each case
 // copies it beside a stub run.sh in a temp dir. The test's own

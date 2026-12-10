@@ -21,13 +21,17 @@ shift
 # The real path: Node reports coverage by real path, so a symlinked checkout
 # would match no include pattern.
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+# The patterns are globs, so a glob character in the path must not act as one.
+# A one-character class ([[], [*]) matches the character itself. A comma
+# becomes ?, because Node's glob expands "{a,b}" before it reads the classes.
+glob=$(printf '%s\n' "$root" | sed 's/[[*?({]/[&]/g; s/,/?/g')
 cd "$root"
 mkdir -p reports
 exec node --test \
   --experimental-test-coverage \
-  --test-coverage-include="$root/**" \
-  --test-coverage-exclude="$root/tests/**" \
-  --test-coverage-exclude="$root/node_modules/**" \
+  --test-coverage-include="$glob/**" \
+  --test-coverage-exclude="$glob/tests/**" \
+  --test-coverage-exclude="$glob/node_modules/**" \
   --test-reporter=spec --test-reporter-destination=stdout \
   --test-reporter=junit --test-reporter-destination="reports/$name.xml" \
   --test-reporter=lcov --test-reporter-destination="reports/$name.lcov" \
