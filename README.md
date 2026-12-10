@@ -1315,8 +1315,8 @@ delete its refs.
 
 Complete requests start as jobs in job-ID order, one per free VM of the
 provider; the others wait for a later poll. Only one landing job runs at a
-time: a later landing job waits for it, and test-only and audit jobs run beside
-it.
+time: a later landing job waits for it, and test-only, audit and repro jobs run
+beside it.
 
 **The candidate.** For each repo of the job, the queue fetches `main` into the
 repo's bare clone. For an `audit` job, the candidate is the requested commit.
@@ -1487,8 +1487,8 @@ another test; there is no limit.
 
 At each poll, and so at each start, the queue reads every journal before it
 starts any new landing. A journal whose job has no record holds the landing
-slot: no other landing job starts while one exists, and test-only and audit
-jobs run beside it. The queue goes on from the first such journal: it tests
+slot: no other landing job starts while one exists, and test-only, audit and
+repro jobs run beside it. The queue goes on from the first such journal: it tests
 the job again if the journal waits for that, and otherwise pushes its first
 pending step. A queue that stops during the test keeps the journal, and the
 next start tests the job again.
@@ -1623,7 +1623,7 @@ stops at start and prints one line per error, with the key's path.
 | `poll_seconds`                  | The time between two polls.                                                                                                                                                                                    |
 | `request_timeout_minutes`       | How long the queue holds a request that it has not seen in every repo of its set.                                                                                                                              |
 | `sweep_minutes`                 | The time between two leaked-VM sweeps. The queue also sweeps at start.                                                                                                                                         |
-| `work_dir`                      | The queue's bare clones and landing journals.                                                                                                                                                                  |
+| `work_dir`                      | The queue's bare clones, landing journals and audit files.                                                                                                                                                     |
 | `records_dir`                   | The queue's records, one file per job.                                                                                                                                                                         |
 | `artifacts_dir`                 | The logs and reports that each job collects off its VM.                                                                                                                                                        |
 | `artifacts_retention_days.pass` | The days that the queue keeps the artifacts of a job with verdict `pass`, at least 1.                                                                                                                          |

@@ -73,7 +73,7 @@
       "minimum": 1
     },
     "work_dir": {
-      "title": "The queue's bare clones and landing journals.",
+      "title": "The queue's bare clones, landing journals and audit files.",
       "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
     },
     "records_dir": {
