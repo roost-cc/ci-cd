@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
+import { jobRecord, recordPath, writeJsonAtomic } from '../../lib/queue/records.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
 import { createRemotes, jobId, withoutAuditStarts } from './helpers.mjs';
 
@@ -136,6 +137,41 @@ test('bin/ci queue serve refuses a config that leaves out a key, and names it', 
   const { code, output } = ci('queue', 'serve', '--config', path, '--once');
   assert.equal(code, 1);
   assert.match(output, /^- sweep_minutes: is required/m);
+});
+
+test('bin/ci queue serve refuses a config without artifacts_retention_days or its pass or fail, and names the key', async () => {
+  for (const path of [
+    ['artifacts_retention_days'],
+    ['artifacts_retention_days', 'pass'],
+    ['artifacts_retention_days', 'fail'],
+  ]) {
+    const config = structuredClone(EXAMPLE);
+    const parent = path.slice(0, -1).reduce((object, key) => object[key], config);
+    delete parent[path.at(-1)];
+    const file = join(dir, `no-${path.join('-')}.json`);
+    await writeFile(file, JSON.stringify(config));
+    const { code, output } = ci('queue', 'serve', '--config', file, '--once');
+    assert.equal(code, 1);
+    assert.match(output, new RegExp(`^- ${RegExp.escape(path.join('.'))}: is required`, 'm'));
+  }
+});
+
+test('a poll removes the artifacts of a record past its retention period and keeps the record', async () => {
+  const id = jobId(90);
+  const finished = new Date(Date.now() - (EXAMPLE.artifacts_retention_days.pass + 1) * 86_400_000);
+  const record = jobRecord({ job: id, kind: 'test-only', verdict: 'pass', started: finished, finished, repos: [] });
+  await writeJsonAtomic(recordPath(remotes.config.records_dir, id), record);
+  await mkdir(join(remotes.config.artifacts_dir, id), { recursive: true });
+  const lines = [];
+  await startQueue({
+    config: remotes.config,
+    provider: createFakeProvider(),
+    once: true,
+    log: (line) => lines.push(line),
+  }).finished;
+  assert.ok(lines.includes(`job ${id}: removed its artifacts, 8 days after the job finished`), lines.join('\n'));
+  assert.ok(!(await readdir(remotes.config.artifacts_dir)).includes(id));
+  assert.ok(await remotes.record(id));
 });
 
 test('bin/ci queue serve stops on an unknown provider kind and names the known kinds', () => {

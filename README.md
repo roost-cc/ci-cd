@@ -1488,6 +1488,19 @@ give the same result when it runs twice on the same record. After the record is
 written, the queue deletes the job's refs; if a delete fails, the next poll
 tries again.
 
+### Retention
+
+At each poll, after it publishes the records that wait for it, the queue lists
+`artifacts_dir`. For each entry whose name is a job ID and whose job has a
+record, it removes `<artifacts_dir>/<job-id>` once
+`artifacts_retention_days.pass` days (verdict `pass`) or
+`artifacts_retention_days.fail` days (any other verdict) have passed since the
+record's `finished`. It logs
+`job <id>: removed its artifacts, <n> days after the job finished`. The queue
+never removes a record, and the record keeps its `artifacts` path. A directory
+whose job has no record belongs to a job that runs or will run again, and
+stays. An entry whose name is not a job ID stays.
+
 ### The queue config
 
 The config is a JSON file, checked against
@@ -1495,25 +1508,27 @@ The config is a JSON file, checked against
 required, and no key has a default. If a key is missing or wrong, the queue
 stops at start and prints one line per error, with the key's path.
 
-| Key                       | What it sets                                                                                                                                                                                                   |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema`                  | `ci-cd-queue/v1`.                                                                                                                                                                                              |
-| `repos`                   | The repos the queue serves, by name: `{ "<name>": { "url": "<git URL>" } }`. The name names the repo's bare clone and its directory on the VM.                                                                 |
-| `poll_seconds`            | The time between two polls.                                                                                                                                                                                    |
-| `request_timeout_minutes` | How long the queue holds a request that it has not seen in every repo of its set.                                                                                                                              |
-| `sweep_minutes`           | The time between two leaked-VM sweeps. The queue also sweeps at start.                                                                                                                                         |
-| `work_dir`                | The queue's bare clones and landing journals.                                                                                                                                                                  |
-| `records_dir`             | The queue's records, one file per job.                                                                                                                                                                         |
-| `artifacts_dir`           | The logs and reports that each job collects off its VM.                                                                                                                                                        |
-| `publish_command`         | The command that publishes a record, as an argument list. The queue adds the record's path as the last argument.                                                                                               |
-| `git.credential_helper`   | git's `credential.helper`. Every git command that reaches a remote runs with `-c credential.helper= -c credential.helper=<value>`: the empty value clears any inherited helper. The queue holds no credential. |
-| `push.attempts`           | How many times the queue tries a push that fails for a transient reason.                                                                                                                                       |
-| `push.backoff_seconds`    | The time between two attempts of a push.                                                                                                                                                                       |
-| `job.image`               | The OCI job image, pinned by digest (`<name>@sha256:<64 hex>`), so the record names the exact image.                                                                                                           |
-| `job.size`                | The VM size that the queue asks the provider for. The provider's settings define the sizes.                                                                                                                    |
-| `job.timeout_minutes`     | How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.                                                                                                    |
-| `provider.kind`           | The VM provider. No kind is built in yet: the queue stops at start on any kind, and names the known kinds.                                                                                                     |
-| `provider.settings`       | The path of the provider's settings file, which the provider reads and checks.                                                                                                                                 |
+| Key                             | What it sets                                                                                                                                                                                                   |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`                        | `ci-cd-queue/v1`.                                                                                                                                                                                              |
+| `repos`                         | The repos the queue serves, by name: `{ "<name>": { "url": "<git URL>" } }`. The name names the repo's bare clone and its directory on the VM.                                                                 |
+| `poll_seconds`                  | The time between two polls.                                                                                                                                                                                    |
+| `request_timeout_minutes`       | How long the queue holds a request that it has not seen in every repo of its set.                                                                                                                              |
+| `sweep_minutes`                 | The time between two leaked-VM sweeps. The queue also sweeps at start.                                                                                                                                         |
+| `work_dir`                      | The queue's bare clones and landing journals.                                                                                                                                                                  |
+| `records_dir`                   | The queue's records, one file per job.                                                                                                                                                                         |
+| `artifacts_dir`                 | The logs and reports that each job collects off its VM.                                                                                                                                                        |
+| `artifacts_retention_days.pass` | The days that the queue keeps the artifacts of a job with verdict `pass`, at least 1.                                                                                                                          |
+| `artifacts_retention_days.fail` | The days that the queue keeps the artifacts of a job with any other verdict (`fail` or `error`), at least 1.                                                                                                   |
+| `publish_command`               | The command that publishes a record, as an argument list. The queue adds the record's path as the last argument.                                                                                               |
+| `git.credential_helper`         | git's `credential.helper`. Every git command that reaches a remote runs with `-c credential.helper= -c credential.helper=<value>`: the empty value clears any inherited helper. The queue holds no credential. |
+| `push.attempts`                 | How many times the queue tries a push that fails for a transient reason.                                                                                                                                       |
+| `push.backoff_seconds`          | The time between two attempts of a push.                                                                                                                                                                       |
+| `job.image`                     | The OCI job image, pinned by digest (`<name>@sha256:<64 hex>`), so the record names the exact image.                                                                                                           |
+| `job.size`                      | The VM size that the queue asks the provider for. The provider's settings define the sizes.                                                                                                                    |
+| `job.timeout_minutes`           | How long a job may run, from its wait for a VM slot, before the queue destroys its VM or gives up the wait.                                                                                                    |
+| `provider.kind`                 | The VM provider. No kind is built in yet: the queue stops at start on any kind, and names the known kinds.                                                                                                     |
+| `provider.settings`             | The path of the provider's settings file, which the provider reads and checks.                                                                                                                                 |
 
 ### The provider seam
 
