@@ -1,12 +1,14 @@
 // The test runners of package.json (F-218 review round 1). Both tiers run
 // without git's repository variables, so a caller's GIT_DIR never reaches a
 // test. A stub `node` on PATH records the environment that tests/node-test.sh
-// gives it; no git variable points at a real repo.
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// gives it; no git variable points at a real repo. tests/run.test.mjs stops
+// tests/run.sh on a signal, and a nested `node --test` in it runs its files.
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -40,3 +42,55 @@ for (const tier of ['test:unit', 'test:e2e']) {
     assert.deepEqual(seen, []);
   });
 }
+
+// tests/run.test.mjs behaves as it did when a shell ran tests/run.sh. Each case
+// copies it beside a stub run.sh in a temp dir. The test's own
+// NODE_TEST_CONTEXT would make the outer `node --test` a child runner.
+const RUN_TEST = readFileSync(join(ROOT, 'tests', 'run.test.mjs'), 'utf8');
+const ENV = { ...process.env };
+delete ENV.NODE_TEST_CONTEXT;
+
+/** A temp dir with run.test.mjs and the given run.sh. */
+function runSuite(t, runSh) {
+  const dir = tempDir(t, 'ci-cd-run-test-');
+  writeFileSync(join(dir, 'run.test.mjs'), RUN_TEST);
+  writeFileSync(join(dir, 'run.sh'), runSh);
+  return dir;
+}
+
+/** @param {number} pid */
+function alive(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/stat`, 'utf8').split(')').pop().trim().split(' ')[0] !== 'Z';
+  } catch {
+    return false;
+  }
+}
+
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  test(`signal to the runner stops its scripts: ${signal}`, async (t) => {
+    const dir = runSuite(t, 'echo $$ > "$0.pid"\nsleep 30\n');
+    const pidFile = join(dir, 'run.sh.pid');
+    const runner = spawn('node', ['--test', join(dir, 'run.test.mjs')], { env: ENV, stdio: 'ignore', detached: true });
+    const closed = new Promise((resolve) => runner.on('close', resolve));
+    while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8').trim()) await delay(50);
+    const script = Number(readFileSync(pidFile, 'utf8'));
+    await delay(300);
+    process.kill(runner.pid, signal);
+    await closed;
+    for (let waited = 0; alive(script) && waited < 5000; waited += 100) await delay(100);
+    const survived = alive(script);
+    if (survived) process.kill(script, 'SIGKILL');
+    assert.equal(survived, false, `run.sh still runs after ${signal} to the runner`);
+  });
+}
+
+test('nested node --test failure fails the script', (t) => {
+  const dir = runSuite(t, 'node --test "$(dirname "$0")/inner.mjs"\n');
+  writeFileSync(
+    join(dir, 'inner.mjs'),
+    "import { test } from 'node:test';\ntest('fails', () => { throw new Error('boom'); });\n",
+  );
+  const result = spawnSync('node', ['--test', join(dir, 'run.test.mjs')], { env: ENV, encoding: 'utf8' });
+  assert.notEqual(result.status, 0, `the outer run passed:\n${result.stdout}`);
+});
