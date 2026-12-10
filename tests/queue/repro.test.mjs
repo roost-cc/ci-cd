@@ -541,27 +541,70 @@ test('reproBundleContainsBaseAfterMainRewrite: after main is rewritten, the VM c
   }
 });
 
-test('requestReproKeepsFailedSendRecoverable: a send that fails after a repo got the request names the job and those repos', async () => {
+test('requestReproReportsUncertainPushOutcome: a failed send names the job, the repos it reached, and the repo whose push may have succeeded', async () => {
   const real = createGit({ credentialHelper: setup.config.git.credential_helper, timeoutMs: 30_000 });
   const inBeta = (cwd) => cwd?.endsWith('beta.git');
-  // [what fails, the injected failure, the repos that get the request, whether the run directory cannot be removed]
+  const pushTo = (repo) => (args, cwd) => args[0] === 'push' && inBeta(cwd) === (repo === 'beta');
+  // fails: the git call that fails; accepted: git runs it before the failure
+  // (the remote took the push, and its reply was lost); says: the error's
+  // text after the job ID, or null when it names no job; holds: the repos
+  // that hold the request afterwards; locked: the run directory cannot be removed.
+  const uncertain = (reached) =>
+    `the request ${reached}. If it is in every repo (alpha, beta), the queue runs the job; if not, the queue rejects it after request_timeout_minutes (${setup.config.request_timeout_minutes}): `;
   const cases = [
-    ['the first push', (args, cwd) => args[0] === 'push' && !inBeta(cwd), [], false],
-    ['the second fetch', (args, cwd) => args[0] === 'fetch' && inBeta(cwd), ['alpha'], false],
-    ['the second tag', (args, cwd) => args.includes('-a') && inBeta(cwd), ['alpha'], false],
-    ['the second push', (args, cwd) => args[0] === 'push' && inBeta(cwd), ['alpha'], false],
-    [
-      'the second push, and the removal of the run directory',
-      (args, cwd) => args[0] === 'push' && inBeta(cwd),
-      ['alpha'],
-      true,
-    ],
+    { what: 'the first fetch', fails: (args, cwd) => args[0] === 'fetch' && !inBeta(cwd), says: null, holds: [] },
+    {
+      what: 'the first push, refused',
+      fails: pushTo('alpha'),
+      says: uncertain('reached no repo for certain, and may have reached alpha'),
+      holds: [],
+    },
+    {
+      what: 'the first push, accepted',
+      fails: pushTo('alpha'),
+      accepted: true,
+      says: uncertain('reached no repo for certain, and may have reached alpha'),
+      holds: ['alpha'],
+    },
+    {
+      what: 'the second fetch',
+      fails: (args, cwd) => args[0] === 'fetch' && inBeta(cwd),
+      says: uncertain('reached alpha'),
+      holds: ['alpha'],
+    },
+    {
+      what: 'the second tag',
+      fails: (args, cwd) => args.includes('-a') && inBeta(cwd),
+      says: uncertain('reached alpha, and may have reached beta'),
+      holds: ['alpha'],
+    },
+    {
+      what: 'the second push, refused',
+      fails: pushTo('beta'),
+      says: uncertain('reached alpha, and may have reached beta'),
+      holds: ['alpha'],
+    },
+    {
+      what: 'the second push, accepted',
+      fails: pushTo('beta'),
+      accepted: true,
+      says: uncertain('reached alpha, and may have reached beta'),
+      holds: ['alpha', 'beta'],
+    },
+    {
+      what: 'the second push, refused, and the removal of the run directory',
+      fails: pushTo('beta'),
+      says: uncertain('reached alpha, and may have reached beta'),
+      holds: ['alpha'],
+      locked: true,
+    },
   ];
-  for (const [what, fails, reached, locked] of cases) {
+  for (const { what, fails, accepted, says, holds, locked } of cases) {
     let run;
     const failing = async (args, options = {}) => {
       if (options.cwd?.endsWith('.git')) run = join(options.cwd, '..', '..');
       if (!fails(args, options.cwd)) return real(args, options);
+      if (accepted) await real(args, options);
       if (locked) await chmod(run, 0o000);
       return { ok: false, code: 1, timedOut: false, stdout: '', stderr: 'injected failure' };
     };
@@ -581,21 +624,19 @@ test('requestReproKeepsFailedSendRecoverable: a send that fails after a repo got
       await rm(run, { recursive: true, force: true });
     }
     const added = (name) => setup.queueRefs(name).filter((id) => !before[name].includes(id));
-    assert.match(error.message, /injected failure/, what);
-    if (reached.length === 0) {
-      assert.doesNotMatch(error.message, /repro job/, what);
-      assert.deepEqual(added('alpha'), [], what);
+    const id = /^repro job (\S+): /.exec(error.message)?.[1];
+    assert.match(error.message, /injected failure$/, what);
+    if (says === null) {
+      assert.equal(id, undefined, `${what}: ${error.message}`);
     } else {
-      const [id] = added('alpha');
       assert.match(id, JOB_ID, what);
-      assert.ok(
-        error.message.startsWith(
-          `repro job ${id}: the request reached alpha only, and the queue rejects it after request_timeout_minutes (${setup.config.request_timeout_minutes}): `,
-        ),
-        `${what}: ${error.message}`,
-      );
+      assert.ok(error.message.startsWith(`repro job ${id}: ${says}`), `${what}: ${error.message}`);
     }
-    assert.deepEqual(added('beta'), [], what);
+    for (const name of ['alpha', 'beta']) {
+      assert.deepEqual(added(name), holds.includes(name) ? [id] : [], `${what}: ${name}`);
+      // Later tests poll the remotes: a request left behind would become a job.
+      for (const left of added(name)) git(['update-ref', '-d', `refs/queue/${left}`], setup.remote(name));
+    }
     if (locked) {
       assert.equal(lines.length, 1, what);
       assert.ok(lines[0].startsWith(`could not remove the run directory ${run}: EACCES`), `${what}: ${lines[0]}`);

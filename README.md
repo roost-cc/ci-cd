@@ -1609,10 +1609,13 @@ access to the config's repo URLs.
 3. It removes the temporary directory, prints
    `queued repro job <new job ID> of job <job-id>`, and exits 0.
 
-If a fetch, a tag or a push fails after an earlier repo got the request, the
-error names the new job ID and the repos that got it. The queue rejects the
-incomplete request after `request_timeout_minutes` and deletes its refs; run
-the command again to send a new request.
+If a fetch, a tag or a push fails after the first send started, the error names
+the new job ID, the repos that got the request, and the repo whose send failed.
+A push can succeed before git reports a failure, so that repo may hold the
+request too. If the request is in every repo, the queue runs the job. If not,
+the queue rejects the incomplete request after `request_timeout_minutes` and
+deletes its refs. Before you run the command again, look for
+`refs/queue/<new job ID>` in each repo: a second command sends a second request.
 
 The result comes back as the new job's record, through the queue's
 `publish_command`. Its `kind` is `repro`, and its `reproduces` names the job.
