@@ -13,6 +13,7 @@
     "work_dir",
     "records_dir",
     "artifacts_dir",
+    "artifacts_retention_days",
     "publish_command",
     "git",
     "push",
@@ -72,7 +73,7 @@
       "minimum": 1
     },
     "work_dir": {
-      "title": "The queue's bare clones and landing journals.",
+      "title": "The queue's bare clones, landing journals and audit files.",
       "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
     },
     "records_dir": {
@@ -82,6 +83,24 @@
     "artifacts_dir": {
       "title": "The logs and reports that each job collects off its VM.",
       "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
+    },
+    "artifacts_retention_days": {
+      "description": "artifacts_retention_days sets how many days after a job finished the queue removes its artifacts; it keeps the record",
+      "type": "object",
+      "required": ["pass", "fail"],
+      "additionalProperties": false,
+      "properties": {
+        "pass": {
+          "title": "The days that the queue keeps the artifacts of a job with verdict pass.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "fail": {
+          "title": "The days that the queue keeps the artifacts of a job with any other verdict: fail or error.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
     },
     "publish_command": {
       "title": "The command that publishes a record. The queue adds the record's path as the last argument.",

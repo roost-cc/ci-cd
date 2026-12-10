@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/ci-cd-queue-request.schema.json",
   "title": "A queue request: the message of the annotated tag at refs/queue/<job-id>, the same in every repo of the set.",
-  "description": "a queue request holds kind and repos, and nothing else",
+  "description": "a queue request holds kind, repos and, for a repro request, reproduces, and nothing else",
   "type": "object",
   "required": ["kind", "repos"],
   "additionalProperties": false,
   "properties": {
     "kind": {
-      "title": "test-only runs the gate on the merge results; landing also moves each repo's main to its merge result after a pass.",
-      "enum": ["test-only", "landing"]
+      "title": "test-only runs the gate on the merge results; landing also moves each repo's main to its merge result after a pass; audit tests a commit that main already contains, as it is, and lands nothing; repro runs a recorded job again on a new VM, with that job's image and candidates, and lands nothing.",
+      "enum": ["test-only", "landing", "audit", "repro"]
     },
     "repos": {
       "title": "The repos of the set, by their names in the queue's config, in the order the job runs and lands them.",
@@ -17,6 +17,20 @@
       "minItems": 1,
       "uniqueItems": true,
       "items": { "type": "string", "minLength": 1 }
+    },
+    "reproduces": {
+      "title": "The job that a repro request runs again; its record is in the queue's records_dir.",
+      "$ref": "https://example.invalid/ci-cd-queue-record.schema.json#/$defs/job-id"
+    }
+  },
+  "if": { "properties": { "kind": { "const": "repro" } }, "required": ["kind"] },
+  "then": {
+    "description": "a repro request names the job it runs again in reproduces",
+    "required": ["reproduces"]
+  },
+  "else": {
+    "properties": {
+      "reproduces": { "description": "only a repro request names a job in reproduces", "not": {} }
     }
   }
 }

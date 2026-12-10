@@ -8,6 +8,7 @@
   "finished": "2026-12-08T09:06:00.000Z",
   "image": "registry.example.invalid/ci-job@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "reused_from": null,
+  "reproduces": null,
   "repos": [
     {
       "name": "ci-cd",
