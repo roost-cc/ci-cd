@@ -92,7 +92,12 @@ test('an audit job of a commit two commits under main is that commit, with no me
 
 test('a commit that main already contains gets main as its candidate, with no merge commit', async () => {
   const id = jobId(1);
-  const requested = setup.pushRequest('alpha', id, { kind: 'landing', repos: ['alpha'] }, { files: { 'a.txt': 'a\n' } });
+  const requested = setup.pushRequest(
+    'alpha',
+    id,
+    { kind: 'landing', repos: ['alpha'] },
+    { files: { 'a.txt': 'a\n' } },
+  );
   // The commit reaches main, and main moves past it.
   git(['push', '-q', setup.remote('alpha'), `${requested}:refs/heads/main`], join(setup.dir, 'clients', 'alpha'));
   const main = setup.advanceMain('alpha', { 'b.txt': 'b\n' });

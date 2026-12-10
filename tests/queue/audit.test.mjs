@@ -87,7 +87,10 @@ test("a direct push of two commits gets two audit jobs, each on its own commit's
   await setup.pollOnce();
 
   const records = await readRecords(setup.config.records_dir);
-  assert.deepEqual(records.map(({ kind }) => kind), ['audit', 'audit']);
+  assert.deepEqual(
+    records.map(({ kind }) => kind),
+    ['audit', 'audit'],
+  );
   const byCommit = new Map(records.map((record) => [record.repos[0].requested, record.repos[0]]));
   for (const commit of [first, second]) {
     assert.equal(byCommit.get(commit).candidate, commit);
@@ -114,7 +117,10 @@ test('the commits that a fast-forward landing and a merge landing brought in get
   const lines = await setup.pollOnce();
 
   const landed = await readRecords(setup.config.records_dir);
-  assert.deepEqual(landed.map(({ job }) => job), [fastForward, merged]);
+  assert.deepEqual(
+    landed.map(({ job }) => job),
+    [fastForward, merged],
+  );
   assert.equal(landed[0].repos[0].candidate, tip);
   assert.deepEqual(git(['rev-list', `${base}..${tip}`], setup.remote('alpha')).split('\n'), [tip, under]);
   const merge = landed[1].repos[0].candidate;
