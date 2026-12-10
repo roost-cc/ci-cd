@@ -1344,8 +1344,8 @@ Its candidates are that record's repos, and its image is that record's
 `image`, not `job.image`. In each repo's bare clone,
 `refs/candidates/<reproduced job>` must still name the recorded candidate; the
 queue copies it to `refs/candidates/<job-id>`. The job ends with verdict
-`error`, and `error` says which, when the record is missing, when it ran no
-gate, when the request's repos or commits are not the record's, or when a
+`error`, and `error` says which, when the record is missing, is not JSON or
+is not a queue record, when it ran no gate, when the request's repos or commits are not the record's, or when a
 candidate ref is gone or names another commit. A `repro` job lands nothing,
 even when the reproduced job was a landing.
 
@@ -1362,12 +1362,12 @@ even when the reproduced job was a landing.
    the recorded `base`, so the coverage stage measures the same changed lines. All the candidates sit side
    by side under `/work`, so one repo's tests can reach another repo of the set
    by a relative path. The machine image provides `/work`.
-3. For each repo, in `repos` order, it runs the gate in the job image (for a
-   `repro` job, the reproduced record's `image`); the output goes to
-   `<artifacts_dir>/<job-id>/<repo>.log`:
+3. For each repo, in `repos` order, it runs the gate in the job image
+   `<image>`: `job.image`, or for a `repro` job the reproduced record's
+   `image`. The output goes to `<artifacts_dir>/<job-id>/<repo>.log`:
 
    ```sh
-   docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/<repo> -e CI_ARTIFACTS_DIR=/artifacts/<repo> <job.image> ci gate --mode full
+   docker run --rm --network host -v /var/run/docker.sock:/var/run/docker.sock -v /work:/work -v /artifacts:/artifacts -w /work/<repo> -e CI_ARTIFACTS_DIR=/artifacts/<repo> <image> ci gate --mode full
    ```
 
 4. It collects `/artifacts` into `<artifacts_dir>/<job-id>`, and destroys the
@@ -1568,10 +1568,11 @@ record's image, on a checkout of each repo whose tree is the record's `tree`.
 `<record>` is the path of a job record: the queue's copy or the published one.
 The machine needs `git`, `docker` and read access to the config's repo URLs.
 
-1. It checks the record against `schema/ci-cd-queue-record.schema.json`. If the
-   record has no `image`, or a repo's `base`, `requested`, `candidate` or `tree`
-   is `null`, the job ran no gate (a rejected request or a merge conflict), and
-   the command stops and says so.
+1. It checks the record against `schema/ci-cd-queue-record.schema.json`. If a
+   repo's `base`, `requested`, `candidate` or `tree` is `null`, the record has
+   no `image`, it has no repos, or no repo has a `gate`, the job ran no gate (a
+   rejected request, a merge conflict, or a run that ended before any gate
+   result), and the command stops and says so.
 2. It makes a run directory, `<tmpdir>/ci-cd-repro-<job-id>-XXXXXX`, and prints
    it.
 3. For each repo, it fetches `base` and `requested` by commit ID into a bare
@@ -1606,6 +1607,11 @@ access to the config's repo URLs.
    `{"kind":"repro","repos":[...],"reproduces":"<job-id>"}`.
 3. It removes the temporary directory, prints
    `queued repro job <new job ID> of job <job-id>`, and exits 0.
+
+If a fetch, a tag or a push fails after an earlier repo got the request, the
+error names the new job ID and the repos that got it. The queue rejects the
+incomplete request after `request_timeout_minutes` and deletes its refs; run
+the command again to send a new request.
 
 The result comes back as the new job's record, through the queue's
 `publish_command`. Its `kind` is `repro`, and its `reproduces` names the job.
