@@ -1568,7 +1568,7 @@ scripts need only the tools below. The pre-push hook runs `npm ci && npm test`.
 
 The tests use the repo's own files and fakes, and these public tools on `PATH`:
 
-- `node` and `npm`, with access to the npm registry: `tests/run.sh` runs `npm ci` first.
+- `node` 26 or later (`engines.node` in `package.json`) and `npm`, with access to the npm registry: `tests/run.sh` runs `npm ci` first.
 - `git`.
 - A POSIX `sh` and the POSIX utilities, such as `grep`, `sed`, `awk` and `find`.
 - `python3` and `go`, for the Python and Go fixtures. `ci vulns --ages` also
