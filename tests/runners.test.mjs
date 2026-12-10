@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -67,23 +67,39 @@ function alive(pid) {
   }
 }
 
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-  test(`signal to the runner stops its scripts: ${signal}`, async (t) => {
-    const dir = runSuite(t, 'echo $$ > "$0.pid"\nsleep 30\n');
-    const pidFile = join(dir, 'run.sh.pid');
-    const runner = spawn('node', ['--test', join(dir, 'run.test.mjs')], { env: ENV, stdio: 'ignore', detached: true });
-    const closed = new Promise((resolve) => runner.on('close', resolve));
-    while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8').trim()) await delay(50);
-    const script = Number(readFileSync(pidFile, 'utf8'));
-    await delay(300);
-    process.kill(runner.pid, signal);
-    await closed;
-    for (let waited = 0; alive(script) && waited < 5000; waited += 100) await delay(100);
-    const survived = alive(script);
-    if (survived) process.kill(script, 'SIGKILL');
-    assert.equal(survived, false, `run.sh still runs after ${signal} to the runner`);
-  });
-}
+// run.sh writes the pids to stop in "$0.pids". The second row's child ignores
+// SIGTERM and outlives run.sh, so only the SIGKILL pass stops it (review
+// round 2).
+const STOP_CASES = {
+  'run.sh': 'echo $$ > "$0.pids"\nsleep 30\n',
+  'a descendant that ignores SIGTERM': 'sh -c \'trap "" TERM; exec sleep 30\' &\necho "$$ $!" > "$0.pids"\nwait\n',
+};
+
+describe('signal to the runner stops every process of run.sh', { concurrency: true }, () => {
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    for (const [what, body] of Object.entries(STOP_CASES)) {
+      test(`${signal}: ${what}`, async (t) => {
+        const dir = runSuite(t, body);
+        const pidFile = join(dir, 'run.sh.pids');
+        const runner = spawn('node', ['--test', join(dir, 'run.test.mjs')], {
+          env: ENV,
+          stdio: 'ignore',
+          detached: true,
+        });
+        const closed = new Promise((resolve) => runner.on('close', resolve));
+        while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8').endsWith('\n')) await delay(50);
+        const pids = readFileSync(pidFile, 'utf8').trim().split(' ').map(Number);
+        await delay(300);
+        process.kill(runner.pid, signal);
+        await closed;
+        for (let waited = 0; pids.some(alive) && waited < 6000; waited += 100) await delay(100);
+        const survivors = pids.filter(alive);
+        for (const pid of survivors) process.kill(pid, 'SIGKILL');
+        assert.deepEqual(survivors, [], `still running after ${signal} to the runner`);
+      });
+    }
+  }
+});
 
 test('nested node --test failure fails the script', (t) => {
   const dir = runSuite(t, 'node --test "$(dirname "$0")/inner.mjs"\n');
