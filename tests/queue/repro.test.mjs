@@ -3,11 +3,13 @@
 // request and the queue's repro job (F-203 Design §5), with the fake provider.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { createGit } from '../../lib/queue/git.mjs';
+import { requestRepro } from '../../lib/queue/repro.mjs';
 import { JOB_ID, validateQueueRecord } from '../../lib/schemas.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
 import { createRemotes, git, jobId } from './helpers.mjs';
@@ -373,6 +375,71 @@ test("a repro request whose job's candidate ref is gone or names another commit 
   assert.equal(value.error, `alpha: ${ref} names ${alpha.base}, not the record's ${alpha.candidate}`);
   assert.deepEqual(creates(provider), []);
   git(['update-ref', ref, alpha.candidate], alphaClone);
+});
+
+test('requestReproKeepsFailedSendRecoverable: a send that fails after a repo got the request names the job and those repos', async () => {
+  const real = createGit({ credentialHelper: setup.config.git.credential_helper, timeoutMs: 30_000 });
+  const inBeta = (cwd) => cwd?.endsWith('beta.git');
+  // [what fails, the injected failure, the repos that get the request, whether the run directory cannot be removed]
+  const cases = [
+    ['the first push', (args, cwd) => args[0] === 'push' && !inBeta(cwd), [], false],
+    ['the second fetch', (args, cwd) => args[0] === 'fetch' && inBeta(cwd), ['alpha'], false],
+    ['the second tag', (args, cwd) => args.includes('-a') && inBeta(cwd), ['alpha'], false],
+    ['the second push', (args, cwd) => args[0] === 'push' && inBeta(cwd), ['alpha'], false],
+    [
+      'the second push, and the removal of the run directory',
+      (args, cwd) => args[0] === 'push' && inBeta(cwd),
+      ['alpha'],
+      true,
+    ],
+  ];
+  for (const [what, fails, reached, locked] of cases) {
+    let run;
+    const failing = async (args, options = {}) => {
+      if (options.cwd?.endsWith('.git')) run = join(options.cwd, '..', '..');
+      if (!fails(args, options.cwd)) return real(args, options);
+      if (locked) await chmod(run, 0o000);
+      return { ok: false, code: 1, timedOut: false, stdout: '', stderr: 'injected failure' };
+    };
+    const before = { alpha: setup.queueRefs('alpha'), beta: setup.queueRefs('beta') };
+    const lines = [];
+    const error = await requestRepro({
+      config: setup.config,
+      record,
+      git: failing,
+      log: (line) => lines.push(line),
+    }).then(
+      () => assert.fail(`${what}: requestRepro resolved`),
+      (caught) => caught,
+    );
+    if (locked) {
+      await chmod(run, 0o700);
+      await rm(run, { recursive: true, force: true });
+    }
+    const added = (name) => setup.queueRefs(name).filter((id) => !before[name].includes(id));
+    assert.match(error.message, /injected failure/, what);
+    if (reached.length === 0) {
+      assert.doesNotMatch(error.message, /repro job/, what);
+      assert.deepEqual(added('alpha'), [], what);
+    } else {
+      const [id] = added('alpha');
+      assert.match(id, JOB_ID, what);
+      assert.ok(
+        error.message.startsWith(
+          `repro job ${id}: the request reached alpha only, and the queue rejects it after request_timeout_minutes (${setup.config.request_timeout_minutes}): `,
+        ),
+        `${what}: ${error.message}`,
+      );
+    }
+    assert.deepEqual(added('beta'), [], what);
+    if (locked) {
+      assert.equal(lines.length, 1, what);
+      assert.ok(lines[0].startsWith(`could not remove the run directory ${run}: EACCES`), `${what}: ${lines[0]}`);
+    } else {
+      assert.deepEqual(lines, [], what);
+      await assert.rejects(access(run), { code: 'ENOENT' }, what);
+    }
+  }
 });
 
 test('the repro stops and names the repo when the rebuilt tree is not the record tree', async () => {
