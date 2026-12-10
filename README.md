@@ -1717,7 +1717,7 @@ semver tag or commit SHA when automatic compatible updates are not appropriate.
 
 Release discipline:
 
-- Validate the release commit first with `tests/run.sh`.
+- Validate the release commit first with `npm test`.
 - Create the immutable full semver tag after validation passes.
 - Advance the moving major tag only after the full semver tag has passed
   validation, and point it at the same commit.
@@ -1729,10 +1729,26 @@ environment variables, action names, artifact behavior, or exit-code behavior.
 
 ## Running The Tests
 
-`sh tests/run.sh` runs the suite in a clone of this repo. It uses the repo's own
-files and fakes, and these public tools on `PATH`:
+`npm test` runs both test tiers in a clone of this repo. Run `npm ci` first.
+Each tier is a `package.json` script that runs `node --test` with coverage on,
+through `tests/node-test.sh`. It writes a JUnit report and an LCOV report under
+`reports/`:
 
-- `node` and `npm`, with access to the npm registry: the suite runs `npm ci` first.
+- `npm run test:unit` runs the queue tests, `tests/queue/*.test.mjs`, in
+  process. It writes `reports/unit.xml` and `reports/unit.lcov`.
+- `npm run test:e2e` runs `tests/run.sh`, the suite that drives `bin/ci`
+  against the fixture repos, as one `node:test` test (`tests/run.test.mjs`).
+  Node counts the coverage of every `bin/ci` child process. It writes
+  `reports/e2e.xml` and `reports/e2e.lcov`.
+
+This repo's `.ci-cd.json` declares the same two scripts as its `unit` and `e2e`
+stages, so `bin/ci gate` runs them too. `bin/ci` is an optional runner: the
+scripts need only the tools below. The pre-push hook runs `npm ci && npm test`.
+
+The tests use the repo's own files and fakes, and these public tools on `PATH`:
+
+- `node` 26 or later (`engines.node` in `package.json`) and `npm`, with access
+  to the npm registry: `tests/run.sh` runs `npm ci` first.
 - `git`.
 - A POSIX `sh` and the POSIX utilities, such as `grep`, `sed`, `awk` and `find`.
 - `python3` and `go`, for the Python and Go fixtures. `ci vulns --ages` also

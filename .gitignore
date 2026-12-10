@@ -4,6 +4,7 @@ __pycache__/
 coverage/
 node_modules/
 .artifacts/
+reports/
 tests/fixtures/*/dist/
 
 # Backlog workon lock files and activity logs

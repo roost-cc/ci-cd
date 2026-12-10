@@ -2,8 +2,16 @@
   "name": "ci-cd",
   "private": true,
   "description": "Runtime dependencies of bin/ci's v2 code paths. A v1 repo needs none of them.",
+  "scripts": {
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "sh tests/node-test.sh unit 'tests/queue/*.test.mjs' tests/runners.test.mjs",
+    "test:e2e": "sh tests/node-test.sh e2e tests/run.test.mjs"
+  },
   "dependencies": {
     "ajv": "^8.20.0",
     "fast-xml-parser": "^5.12.1"
+  },
+  "engines": {
+    "node": ">=26"
   }
 }
