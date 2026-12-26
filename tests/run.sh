@@ -957,7 +957,8 @@ printf 'test: gate reads .ci-cd.json promotion\n'
   run_ci gate-promotion-pre-push validate $gate
 
   run_ci gate-test-only gate $gate >"$PROMO_DIR/absent.out"
-  assert_contains "$PROMO_DIR/absent.out" "$warning"
+  grep -qxF -- "$warning" "$PROMO_DIR/absent.out" ||
+    fail "the warning line is missing: $(cat "$PROMO_DIR/absent.out")"
   assert_contains "$PROMO_DIR/absent.out" "gate-ran-test"
   # The key absent on a push to main is still today's gate.
   env PRE_COMMIT_REMOTE_BRANCH=refs/heads/main PRE_COMMIT_TO_REF=0123456789abcdef0123456789abcdef01234567 \
