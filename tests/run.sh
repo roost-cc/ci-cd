@@ -1012,7 +1012,7 @@ printf 'test: gate reads .ci-cd.json promotion\n'
   assert_contains "$PROMO_DIR/main.out" "ci-cd: gate wrote no record: "
   push_main "$head"
   assert_refused "$head" "no readable check record for $head" "$head"
-  # The refusal is recorded (decision A), and its error names `ci check`.
+  # The refusal is recorded, and its error names `ci check`.
   assert_json "$RECORD" "r.by === 'gate' && r.verdict === 'fail' && r.commit === '$head' && r.steps.length === 0"
   assert_json "$RECORD" "r.exit_code === 1 && r.vulns === null && r.error.startsWith('push to main refused: no readable check record for $head') && r.error.includes('run \`ci check $head\`, then push again')"
 

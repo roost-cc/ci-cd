@@ -52,11 +52,10 @@ for (const tier of ['test:unit', 'test:e2e']) {
   });
 }
 
-// Review round 2: tests/node-test.sh puts the checkout path into its coverage
-// globs, so each glob character in it must match itself. Each row is a small
-// checkout in a directory of that name. Its test imports one file of each
-// kind, and the report must name the product file only. "../other" is outside
-// the checkout.
+// tests/node-test.sh puts the checkout path into its coverage globs, so each
+// glob character in it must match itself. Each row is a small checkout in a
+// directory of that name. Its test imports one file of each kind, and the
+// report must name the product file only. "../other" is outside the checkout.
 const CHECKOUT_NAMES = [
   'plain',
   'with space',
@@ -135,8 +134,7 @@ function alive(pid) {
 }
 
 // run.sh writes the pids to stop in "$0.pids". The second row's child ignores
-// SIGTERM and outlives run.sh, so only the SIGKILL pass stops it (review
-// round 2).
+// SIGTERM and outlives run.sh, so only the SIGKILL pass stops it.
 const STOP_CASES = {
   'run.sh': 'echo $$ > "$0.pids"\nsleep 30\n',
   'a descendant that ignores SIGTERM': 'sh -c \'trap "" TERM; exec sleep 30\' &\necho "$$ $!" > "$0.pids"\nwait\n',
