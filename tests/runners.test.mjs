@@ -1,4 +1,4 @@
-// The test runners of package.json (F-218 review round 1). Both tiers run
+// The test runners of package.json. Both tiers run
 // without git's repository variables, so a caller's GIT_DIR never reaches a
 // test. A stub `node` on PATH records the environment that tests/node-test.sh
 // gives it; no git variable points at a real repo. tests/run.test.mjs stops

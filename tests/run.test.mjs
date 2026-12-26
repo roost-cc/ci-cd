@@ -1,6 +1,5 @@
 // Runs the shell suite tests/run.sh as one node:test test, so the coverage run
-// counts every bin/ci child process and the JUnit report names the suite
-// (F-218 Design §2).
+// counts every bin/ci child process and the JUnit report names the suite.
 //
 // tests/run.sh does not inherit NODE_TEST_CONTEXT, so a `node --test` inside it
 // runs its files and fails when they fail. It runs in a process group of its

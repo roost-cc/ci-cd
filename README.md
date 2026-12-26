@@ -254,7 +254,7 @@ the checkout they start in.
   names no file of the commit, the fast check runs `setup` and says why. It
   never reruns a stage. When it takes longer than
   its budget, it prints
-  `ci-cd: fast check took <n> s, over the 60 s budget (D4)` and still passes.
+  `ci-cd: fast check took <n> s, over the 60 s budget` and still passes.
   The budget is 60 s; `--budget-seconds <n>`, valid only with `--mode fast`,
   changes it.
 
@@ -630,7 +630,7 @@ repo.
   runs the full gate. In a version 2 file, a push runs the fast check (see
   [The gate's two modes](#the-gates-two-modes)).
 - No key: the full gate runs, and `gate` prints the warning
-  `ci-cd: .ci-cd.json sets no "promotion"; the full gate runs in the hook (E70 R11)`.
+  `ci-cd: .ci-cd.json sets no "promotion"; the full gate runs in the hook`.
 
 pre-commit gives a pre-push hook only the first ref of a push, so a push of
 several refs at once can carry a commit to `main` past the check.

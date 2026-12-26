@@ -1,6 +1,6 @@
-// bin/ci queue repro on the machine where it runs (F-203 Design §4), with the
+// bin/ci queue repro on the machine where it runs, with the
 // fake docker of fixtures/docker first on PATH; and with --vm, the repro
-// request and the queue's repro job (F-203 Design §5), with the fake provider.
+// request and the queue's repro job, with the fake provider.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { access, chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -153,7 +153,7 @@ test('the repro of a repo whose candidate is its base (main already contained th
   ]);
 });
 
-// --vm (F-203 Design §5): a repro request, and the queue's repro job. The
+// --vm: a repro request, and the queue's repro job. The
 // reproduced job is a landing, whose alpha candidate is a merge; the landing
 // moved each main, so main is no longer the recorded base.
 const LANDING = { kind: 'landing', repos: ['alpha', 'beta'] };
@@ -531,7 +531,7 @@ test('reproBundleContainsBaseAfterMainRewrite: after main is rewritten, the VM c
     // A commit on top of main: the candidate is the requested commit.
     one.pushRequest('alpha', jobId(1), testOnly, { files: { 'ff.txt': 'ff\n' } });
     await one.pollOnce();
-    // A commit main already contains: the candidate is the base (Decision B3).
+    // A commit main already contains: the candidate is the base.
     pushTag(jobId(2), testOnly, { alpha: start }, one);
     await one.pollOnce();
     // A commit on an older main: the candidate is a merge.
