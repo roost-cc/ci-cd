@@ -420,6 +420,21 @@ describe('removal', () => {
     });
   }
 
+  test('of one key removes its entry and keeps the others; a key with no entry is no failure', async (t) => {
+    const dir = repo(t);
+    const { cache, location, failures } = newCache(t);
+    const keys = [];
+    for (const stage of ['unit', 'lint']) {
+      const { pass: stored, reports } = pass(t, dir, stage);
+      keys.push(await cache.store(stored, reports));
+    }
+    await cache.remove(keys[0]);
+    assert.equal(await cache.lookup(keys[0]), null);
+    assert.deepEqual(readdirSync(join(location, 'results')), [keys[1]]);
+    await cache.remove(keys[0]);
+    assert.deepEqual(failures, []);
+  });
+
   test('of a cache that does not exist yet does nothing', async (t) => {
     const { cache, failures } = newCache(t);
     await cache.removeOld();
@@ -440,7 +455,8 @@ describe('a location that cannot be read or written', () => {
     assert.equal(await cache.restore(key, join(tempDir(t), 'reports')), false);
     assert.equal(await cache.store(stored, reports), null);
     await cache.removeOld();
-    assert.equal(failures.length, 4);
+    await cache.remove(key);
+    assert.equal(failures.length, 5);
     for (const failure of failures) {
       assert.ok(failure.path.startsWith(location), failure.path);
       assert.ok(failure.error instanceof Error);

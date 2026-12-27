@@ -3256,6 +3256,102 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_json "$RESULT" "JSON.stringify([r.flakes, r.quarantined]) === JSON.stringify([require('$STAGES_DIR/retry-cached-first.json').flakes, require('$STAGES_DIR/retry-cached-first.json').quarantined])"
       assert_not_contains 'running it once more|quarantined test failed' "$STAGES_DIR/retry-cached.out"
     done
+
+    # A forced run (--force or CI_CD_FORCE=1) reads no entry: it runs setup and
+    # every stored stage, and stores their passes. lint and setup pass or fail
+    # by a file outside the repo, so one tree can pass and then fail.
+    # The removal test's empty entry.json would stop `entries`, which reads every entry.
+    rm -rf "$YOUNG"
+    LINT_MARKER="$STAGES_DIR/forced-lint-fails"
+    SETUP_MARKER="$STAGES_DIR/forced-setup-fails"
+    v2_repo forced gate-v2-full
+    edit_config forced "c.stages.setup.commands = ['test ! -e $SETUP_MARKER']; c.stages.lint.commands = ['test ! -e $LINT_MARKER'];
+      c.stages.typecheck = { commands: ['echo stage-ran-typecheck'] }"
+    printf 'reports/\nout/\n' >"$STAGES_DIR/forced/.gitignore"
+    git_commit "$STAGES_DIR/forced" forced
+    FORCED_TREE=$(git -C "$STAGES_DIR/forced" rev-parse 'HEAD^{tree}')
+    v2_gate forced
+    assert_code 0 "the gate that stores every stage"
+    assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
+    ALL_RAN='setup:null lint:ran typecheck:ran unit:ran integration:ran e2e:null coverage:null vulns:null'
+    # gate.json $1 of a forced run that passed: every stored stage ran, none is contradicted.
+    assert_forced() {
+      assert_gate_schema "$1"
+      assert_json "$1" "r.verdict === 'pass' && JSON.stringify(r.contradicted) === '[]'"
+      assert_json "$1" "r.stages.map((s) => s.name + ':' + s.cache).join(' ') === '$ALL_RAN'"
+    }
+    v2_gate forced --force
+    assert_code 0 "a gate with --force"
+    assert_forced "$RESULT"
+    test "$(started "$STAGES_DIR/forced.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+      fail "--force must run setup and every stored stage: $(cat "$STAGES_DIR/forced.out")"
+    CI_CD_FORCE=1
+    export CI_CD_FORCE
+    v2_gate forced
+    assert_code 0 "a gate with CI_CD_FORCE=1"
+    assert_forced "$RESULT"
+    test "$(started "$STAGES_DIR/forced.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+      fail "CI_CD_FORCE=1 must run setup and every stored stage: $(cat "$STAGES_DIR/forced.out")"
+    unset CI_CD_FORCE
+    env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" check HEAD --force --working-directory "$STAGES_DIR/forced" \
+      >|"$STAGES_DIR/forced-check.out" 2>&1 || fail "the forced check must pass: $(cat "$STAGES_DIR/forced-check.out")"
+    assert_forced "$STAGES_DIR/forced/.git/ci-cd/gate/$HEAD/gate.json"
+
+    # A forced run stores the pass of a stage that had no entry.
+    entries unit "$FORCED_TREE" drop >/dev/null
+    v2_gate forced --force
+    assert_code 0 "a forced gate with the unit entry missing"
+    test "$(entries unit "$FORCED_TREE")" -eq 1 || fail "a forced run must store the unit stage that had no entry"
+
+    # A stage that fails in a run whose setup failed contradicts nothing: it ran
+    # on a checkout that setup did not prepare. Its entry stays.
+    touch "$LINT_MARKER" "$SETUP_MARKER"
+    v2_gate forced --force --mode full
+    assert_code 1 "a forced gate whose setup and lint fail"
+    assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
+    assert_not_contains 'against a stored pass' "$STAGES_DIR/forced.out"
+    test "$(entries lint "$FORCED_TREE")" -eq 1 || fail "a lint that fails after a failed setup must keep its entry"
+    rm -f "$SETUP_MARKER"
+
+    # A stage that fails against a stored pass: one line names it with the
+    # entry's host and time, gate.json lists it, and the entry is removed.
+    STORED_LINT=$(node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const [dir, tree] = process.argv.slice(1);
+      for (const key of fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name))) {
+        const entry = JSON.parse(fs.readFileSync(path.join(dir, key, "entry.json"), "utf8"));
+        if (entry.stage === "lint" && entry.tree === tree) console.log(JSON.stringify({ stage: "lint", key, environment: entry.environment, finished: entry.finished }));
+      }
+    ' "$STORE" "$FORCED_TREE")
+    v2_gate forced --force
+    assert_code 1 "a forced gate whose lint fails against a stored pass"
+    assert_gate_schema "$RESULT"
+    assert_json "$RESULT" "JSON.stringify(r.contradicted) === JSON.stringify([$STORED_LINT])"
+    STORED_AT=$(node -e 'const e = JSON.parse(process.argv[1]); console.log(`${e.environment} at ${e.finished}`)' "$STORED_LINT")
+    test "$(grep -c 'against a stored pass' "$STAGES_DIR/forced.out")" -eq 1 ||
+      fail "one line must name the contradicted stage: $(cat "$STAGES_DIR/forced.out")"
+    assert_contains "$STAGES_DIR/forced.out" \
+      "ci-cd: stage lint: failed against a stored pass from $STORED_AT; the stored pass is removed"
+    test "$(entries lint "$FORCED_TREE")" -eq 0 || fail "the contradicted lint entry must be removed"
+    test "$(entries unit "$FORCED_TREE")" -eq 1 || fail "the unit entry must stay"
+    # The next run without --force runs lint again, and contradicts nothing.
+    rm -f "$LINT_MARKER"
+    v2_gate forced
+    assert_code 0 "the gate after a contradicted pass was removed"
+    test "$(started "$STAGES_DIR/forced.out")" = 'setup lint coverage vulns ' ||
+      fail "the gate after the removal must run lint: $(cat "$STAGES_DIR/forced.out")"
+    assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
+
+    # CI_CD_FORCE takes only 1.
+    for command in gate check; do
+      set -- "$command"
+      test "$command" = check && set -- check HEAD
+      if env CI_CD_FORCE=yes "$ROOT/bin/ci" "$@" --working-directory "$STAGES_DIR/forced" >|"$STAGES_DIR/forced-bad.out" 2>&1; then
+        fail "$command with CI_CD_FORCE=yes must fail"
+      fi
+      assert_contains "$STAGES_DIR/forced-bad.out" "CI_CD_FORCE must be 1, or unset or empty; got 'yes'."
+    done
   ) || exit 1
 ) || exit 1
 

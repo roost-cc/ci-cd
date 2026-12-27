@@ -235,7 +235,7 @@ that command. A version 1 file needs no `node_modules`.
 ### The gate's two modes
 
 ```sh
-bin/ci gate [--mode full|fast] [--budget-seconds <n>]
+bin/ci gate [--mode full|fast] [--budget-seconds <n>] [--force]
 ```
 
 On a version 2 file, `gate` runs the stages in one of two modes. Both run in
@@ -258,8 +258,9 @@ the checkout they start in.
   The budget is 60 s; `--budget-seconds <n>`, valid only with `--mode fast`,
   changes it.
 
-In both modes, a stored stage with a pass for the tree does not run, and
-`setup` runs only when a stored stage has to run; see
+In both modes, a stored stage with a pass for the tree does not run, unless
+the run is forced (`--force`), and `setup` runs only when a stored stage has
+to run; see
 [The result cache](#the-result-cache).
 
 Without `--mode`, a `gate` that a push started (`PRE_COMMIT_REMOTE_BRANCH` is
@@ -322,6 +323,17 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
 - **Removal.** A run that stored an entry removes each entry that no run used
   for `cache.keep_days` days, and each unfinished write older than one day.
   A run that reuses an entry marks it as used.
+- **A forced run.** `gate --force` or `check --force`, or `CI_CD_FORCE=1` in
+  the environment of any entry point (a git hook, a CI job), reads no entry:
+  `setup` and every stored stage run. The run stores each pass, as any run
+  does. `CI_CD_FORCE` with a value other than `1` (unset or empty is no
+  force) is an error. When a stored stage fails in a forced run and the cache
+  holds a pass for its key, the stored pass was wrong: its key left out an
+  input, or a test is flaky. The run then prints one line,
+  `ci-cd: stage <name>: failed against a stored pass from <host> at <time>; the stored pass is removed`,
+  adds the stage to `gate.json` `contradicted`, and removes the entry, so the
+  next run of the tree runs the stage. A stage that fails after `setup` failed
+  in the same run contradicts nothing.
 
 An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
 stage, the key's parts, the commit and host name of the run that stored it
@@ -436,7 +448,8 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   "coverage": null,
   "vulns": null,
   "cache": { "status": "on", "reason": null, "tree": "<40 hex>", "environment": "<host name>" },
-  "entry_point": "command"
+  "entry_point": "command",
+  "contradicted": []
 }
 ```
 
@@ -470,8 +483,14 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
 - `entry_point` says what started the run: the value of `CI_CD_ENTRY_POINT`
   when it is set, else `hook` when pre-commit started it (pre-commit sets
   `PRE_COMMIT`), else `command`.
+- `contradicted` lists, in a forced run, each stored pass that a stage's
+  failure contradicted and that the run removed:
+  `{ "stage", "key", "environment", "finished" }`, with the entry's key and
+  the host name and time of the run that stored it. It is `[]` in any other
+  run.
 - Every property is always present, `null` when it does not apply. The schema
-  still accepts a `gate.json` without the top-level `cache` and `entry_point`
+  still accepts a `gate.json` without the top-level `cache`, `entry_point` and
+  `contradicted`
   and a stage's `cache`, `saved_seconds` and `from`: a `ci-cd` from before the
   result cache writes none of them, under the same schema name, and the queue
   reads such a `gate.json` from a job image that holds that `ci-cd`.
@@ -608,6 +627,13 @@ that colours its output only for a terminal then prints no colour.
 `check <commit>` runs the same steps as `gate` on exactly one commit. See
 [Checking One Commit](#checking-one-commit).
 
+`gate --force` and `check --force` read no stored result: every stage runs,
+and the run stores each pass again. `CI_CD_FORCE=1` in the environment does
+the same for an entry point that passes no option, such as a git hook; any
+other value of `CI_CD_FORCE`, except empty, is an error. A stage that fails
+against a stored pass is named, and its entry is removed; see
+[The result cache](#the-result-cache).
+
 `vulns` scans the checkout's lockfiles for known vulnerabilities with
 osv-scanner and fails on what the branch introduces. It needs no `.ci-cd.json`;
 see
@@ -621,7 +647,7 @@ root.
 ## Checking One Commit
 
 ```sh
-bin/ci check <commit> [--target <name>] [--platform <name>] [--working-directory <clone>]
+bin/ci check <commit> [--force] [--target <name>] [--platform <name>] [--working-directory <clone>]
 ```
 
 `check` runs the gate steps on one commit, outside any git operation. In order:
