@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/ci-cd-gate.schema.json",
   "title": "ci-cd-gate/v1: the result of a version 2 gate run (gate.json). bin/ci gate and bin/ci check write it in the reports directory, on a pass and on a fail.",
-  "description": "gate.json holds every property; one that does not apply is null",
+  "description": "gate.json holds every property; one that does not apply is null. cache and entry_point are not required: a ci-cd from before the result cache writes neither",
   "type": "object",
   "required": [
     "schema",
@@ -16,9 +16,7 @@
     "flakes",
     "quarantined",
     "coverage",
-    "vulns",
-    "cache",
-    "entry_point"
+    "vulns"
   ],
   "additionalProperties": false,
   "properties": {
@@ -84,9 +82,9 @@
     },
     "test-stage-name": { "enum": ["unit", "integration", "e2e"] },
     "stage": {
-      "description": "a stage holds name, status, reason, seconds, exit_code, reran, cache, saved_seconds and from",
+      "description": "a stage holds name, status, reason, seconds, exit_code and reran; cache, saved_seconds and from are not required: a ci-cd from before the result cache writes none of them",
       "type": "object",
-      "required": ["name", "status", "reason", "seconds", "exit_code", "reran", "cache", "saved_seconds", "from"],
+      "required": ["name", "status", "reason", "seconds", "exit_code", "reran"],
       "additionalProperties": false,
       "properties": {
         "name": { "$ref": "#/$defs/stage-name" },

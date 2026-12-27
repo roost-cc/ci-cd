@@ -466,7 +466,11 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
 - `entry_point` says what started the run: the value of `CI_CD_ENTRY_POINT`
   when it is set, else `hook` when pre-commit started it (pre-commit sets
   `PRE_COMMIT`), else `command`.
-- Every property is always present, `null` when it does not apply.
+- Every property is always present, `null` when it does not apply. The schema
+  still accepts a `gate.json` without the top-level `cache` and `entry_point`
+  and a stage's `cache`, `saved_seconds` and `from`: a `ci-cd` from before the
+  result cache writes none of them, under the same schema name, and the queue
+  reads such a `gate.json` from a job image that holds that `ci-cd`.
 
 The check record keeps its shape (see [Checking One Commit](#checking-one-commit)):
 `steps` names the stages that started.

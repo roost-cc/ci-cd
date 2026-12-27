@@ -63,6 +63,15 @@ const GATE_FILES = {
     error: /^alpha: gate\.json is not a gate result: /,
   },
   valid: { make: (path) => writeFile(path, JSON.stringify(EXAMPLE.repos[0].gate)), error: null },
+  // The same schema name, from a ci-cd that wrote no result cache fields.
+  'from a ci-cd before the result cache': {
+    make: (path) => {
+      const { cache, entry_point, stages, ...older } = EXAMPLE.repos[0].gate;
+      older.stages = stages.map(({ cache, saved_seconds, from, ...stage }) => stage);
+      return writeFile(path, JSON.stringify(older));
+    },
+    error: null,
+  },
 };
 
 for (const [kind, { make, error }] of Object.entries(GATE_FILES)) {
