@@ -329,11 +329,16 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   does. `CI_CD_FORCE` with a value other than `1` (unset or empty is no
   force) is an error. When a stored stage fails in a forced run and the cache
   holds a pass for its key, the stored pass was wrong: its key left out an
-  input, or a test is flaky. The run then prints one line,
-  `ci-cd: stage <name>: failed against a stored pass from <host> at <time>; the stored pass is removed`,
-  adds the stage to `gate.json` `contradicted`, and removes the entry, so the
-  next run of the tree runs the stage. A stage that fails after `setup` failed
-  in the same run contradicts nothing.
+  input, or a test is flaky. The run then removes the entry, so the next run
+  of the tree runs the stage, adds the stage to `gate.json` `contradicted`,
+  and prints one line,
+  `ci-cd: stage <name>: failed against a stored pass from <host> at <time>; the stored pass is removed`.
+  A stage that fails after `setup` failed in the same run contradicts nothing.
+  When the checkout changed during the run, the failure is not one of the
+  key's tree: the run keeps the entry, and the line ends in
+  `the stored pass is kept: the checkout changed during the run`. When the
+  removal fails, the line ends in `the stored pass could not be removed`, and
+  `contradicted` does not list the stage.
 
 An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
 stage, the key's parts, the commit and host name of the run that stored it

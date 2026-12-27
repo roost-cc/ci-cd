@@ -3264,8 +3264,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     rm -rf "$YOUNG"
     LINT_MARKER="$STAGES_DIR/forced-lint-fails"
     SETUP_MARKER="$STAGES_DIR/forced-setup-fails"
+    # With this file, lint changes a tracked file and fails.
+    LINT_DIRTY="$STAGES_DIR/forced-lint-changes-the-checkout"
     v2_repo forced gate-v2-full
-    edit_config forced "c.stages.setup.commands = ['test ! -e $SETUP_MARKER']; c.stages.lint.commands = ['test ! -e $LINT_MARKER'];
+    edit_config forced "c.stages.setup.commands = ['test ! -e $SETUP_MARKER'];
+      c.stages.lint.commands = ['test ! -e $LINT_MARKER', 'test ! -e $LINT_DIRTY || { echo changed >>$STAGES_DIR/forced/.gitignore; exit 1; }'];
       c.stages.typecheck = { commands: ['echo stage-ran-typecheck'] }"
     printf 'reports/\nout/\n' >"$STAGES_DIR/forced/.gitignore"
     git_commit "$STAGES_DIR/forced" forced
@@ -3342,6 +3345,37 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     test "$(started "$STAGES_DIR/forced.out")" = 'setup lint coverage vulns ' ||
       fail "the gate after the removal must run lint: $(cat "$STAGES_DIR/forced.out")"
     assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
+
+    # A stage that fails on a checkout that changed during the forced run says
+    # so, and keeps the stored pass: the failure is not one of the key's tree.
+    touch "$LINT_DIRTY"
+    v2_gate forced --force
+    assert_code 1 "a forced gate whose lint changes the checkout and fails"
+    assert_gate_schema "$RESULT"
+    assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
+    grep -qE '^ci-cd: stage lint: failed against a stored pass from .+; the stored pass is kept: the checkout changed during the run$' \
+      "$STAGES_DIR/forced.out" || fail "the kept pass must be named: $(cat "$STAGES_DIR/forced.out")"
+    assert_not_contains 'the stored pass is removed' "$STAGES_DIR/forced.out"
+    test "$(entries lint "$FORCED_TREE")" -eq 1 || fail "a failure on a changed checkout must keep the lint entry"
+    rm -f "$LINT_DIRTY"
+    git -C "$STAGES_DIR/forced" checkout -q -- .gitignore
+
+    # A removal that fails: the line says that the pass is not removed,
+    # contradicted lists nothing, and the entry stays. root ignores `chmod a-w`.
+    if test "$(id -u)" -ne 0; then
+      touch "$LINT_MARKER"
+      chmod 555 "$STORE"
+      v2_gate forced --force
+      chmod 755 "$STORE"
+      assert_code 1 "a forced gate whose contradicted pass cannot be removed"
+      assert_gate_schema "$RESULT"
+      assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]' && r.cache.status === 'failed'"
+      grep -qE '^ci-cd: stage lint: failed against a stored pass from .+; the stored pass could not be removed$' \
+        "$STAGES_DIR/forced.out" || fail "the failed removal must be named: $(cat "$STAGES_DIR/forced.out")"
+      assert_not_contains 'the stored pass is removed' "$STAGES_DIR/forced.out"
+      test "$(entries lint "$FORCED_TREE")" -eq 1 || fail "a removal that fails must leave the lint entry"
+      rm -f "$LINT_MARKER"
+    fi
 
     # CI_CD_FORCE takes only 1.
     for command in gate check; do

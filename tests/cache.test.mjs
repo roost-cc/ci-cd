@@ -428,10 +428,10 @@ describe('removal', () => {
       const { pass: stored, reports } = pass(t, dir, stage);
       keys.push(await cache.store(stored, reports));
     }
-    await cache.remove(keys[0]);
+    assert.equal(await cache.remove(keys[0]), true);
     assert.equal(await cache.lookup(keys[0]), null);
     assert.deepEqual(readdirSync(join(location, 'results')), [keys[1]]);
-    await cache.remove(keys[0]);
+    assert.equal(await cache.remove(keys[0]), true);
     assert.deepEqual(failures, []);
   });
 
@@ -455,7 +455,7 @@ describe('a location that cannot be read or written', () => {
     assert.equal(await cache.restore(key, join(tempDir(t), 'reports')), false);
     assert.equal(await cache.store(stored, reports), null);
     await cache.removeOld();
-    await cache.remove(key);
+    assert.equal(await cache.remove(key), false);
     assert.equal(failures.length, 5);
     for (const failure of failures) {
       assert.ok(failure.path.startsWith(location), failure.path);
