@@ -2,7 +2,7 @@
 // (loadDeploymentConfig), on temporary git repos and a temporary location.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -275,6 +275,19 @@ describe('a store', () => {
     assert.equal(failures.length, 1);
     assert.deepEqual(readdirSync(join(location, 'results')), []);
   });
+
+  test("a store replaces a directory under the key's name that has no entry.json", async (t) => {
+    const dir = repo(t);
+    const { cache, location, failures } = newCache(t);
+    const { pass: stored, reports } = pass(t, dir);
+    const key = cacheKey(stored);
+    mkdirSync(join(location, 'results', key, 'reports'), { recursive: true });
+    writeFileSync(join(location, 'results', key, 'reports', 'junit.xml'), '<testsuites/>\n');
+    assert.equal(await cache.store(stored, reports), key);
+    assert.equal((await cache.lookup(key)).commit, stored.commit);
+    assert.deepEqual(readdirSync(join(location, 'results')), [key]);
+    assert.deepEqual(failures, []);
+  });
 });
 
 describe('removal', () => {
@@ -305,6 +318,50 @@ describe('removal', () => {
     assert.deepEqual(readdirSync(results).sort(), ['.tmp-new', newKey].sort());
     assert.deepEqual(failures, []);
   });
+
+  test('renames an entry out of the key before it deletes it', async (t) => {
+    const dir = repo(t);
+    const { cache, location, failures } = newCache(t, { keepDays: 10 });
+    const { pass: stored, reports } = pass(t, dir);
+    const key = await cache.store(stored, reports);
+    const results = join(location, 'results');
+    const old = new Date(Date.now() - 11 * DAY_MS);
+    utimesSync(join(results, key, 'entry.json'), old, old);
+    // A removal that cannot delete the reports stops part way. The key's name
+    // is already free, and what is left is an unfinished directory.
+    chmodSync(join(results, key, 'reports'), 0o500);
+    try {
+      await cache.removeOld();
+      assert.equal(failures.length, 1);
+      const left = readdirSync(results);
+      assert.equal(left.length, 1);
+      assert.ok(left[0].startsWith('.tmp-'), left[0]);
+      assert.equal(await cache.store(stored, reports), key);
+      assert.equal((await cache.lookup(key)).commit, stored.commit);
+    } finally {
+      for (const name of readdirSync(results)) chmodSync(join(results, name, 'reports'), 0o700);
+    }
+  });
+
+  for (const [name, days] of [
+    ['an old', 400],
+    ['a new', 0],
+  ]) {
+    test(`removes ${name} directory under a key's name that has no entry.json`, async (t) => {
+      const dir = repo(t);
+      const { cache, location, failures } = newCache(t, { keepDays: 10 });
+      const { pass: stored, reports } = pass(t, dir);
+      const key = cacheKey(stored);
+      const partial = join(location, 'results', key);
+      mkdirSync(join(partial, 'reports'), { recursive: true });
+      writeFileSync(join(partial, 'reports', 'junit.xml'), '<testsuites/>\n');
+      const when = new Date(Date.now() - days * DAY_MS);
+      utimesSync(partial, when, when);
+      await cache.removeOld();
+      assert.deepEqual(readdirSync(join(location, 'results')), []);
+      assert.deepEqual(failures, []);
+    });
+  }
 
   test('of a cache that does not exist yet does nothing', async (t) => {
     const { cache, failures } = newCache(t);
