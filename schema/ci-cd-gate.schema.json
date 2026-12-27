@@ -16,7 +16,9 @@
     "flakes",
     "quarantined",
     "coverage",
-    "vulns"
+    "vulns",
+    "cache",
+    "entry_point"
   ],
   "additionalProperties": false,
   "properties": {
@@ -58,6 +60,12 @@
     "vulns": {
       "title": "The vulns stage's ci-cd-vulns/v1 report, when it ran.",
       "anyOf": [{ "$ref": "#/$defs/vulns" }, { "type": "null" }]
+    },
+    "cache": { "$ref": "#/$defs/cache" },
+    "entry_point": {
+      "title": "What started the run: CI_CD_ENTRY_POINT when it is set, else hook when pre-commit started it, else command.",
+      "type": "string",
+      "minLength": 1
     }
   },
   "$defs": {
@@ -76,9 +84,9 @@
     },
     "test-stage-name": { "enum": ["unit", "integration", "e2e"] },
     "stage": {
-      "description": "a stage holds name, status, reason, seconds, exit_code and reran",
+      "description": "a stage holds name, status, reason, seconds, exit_code, reran, cache, saved_seconds and from",
       "type": "object",
-      "required": ["name", "status", "reason", "seconds", "exit_code", "reran"],
+      "required": ["name", "status", "reason", "seconds", "exit_code", "reran", "cache", "saved_seconds", "from"],
       "additionalProperties": false,
       "properties": {
         "name": { "$ref": "#/$defs/stage-name" },
@@ -101,7 +109,51 @@
         "reran": {
           "title": "Whether a failed test stage ran a second time.",
           "type": "boolean"
+        },
+        "cache": {
+          "title": "reused: the stage did not run, and its stored pass counts. ran: a stage that the cache stores ran. null: a stage that is never stored, or that did not run.",
+          "anyOf": [{ "enum": ["reused", "ran"] }, { "type": "null" }]
+        },
+        "saved_seconds": {
+          "title": "A reused stage: the seconds of the run that stored it. null otherwise.",
+          "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }]
+        },
+        "from": {
+          "title": "A reused stage: the run that stored it. null otherwise.",
+          "anyOf": [{ "$ref": "#/$defs/from" }, { "type": "null" }]
         }
+      }
+    },
+    "from": {
+      "description": "from holds environment, commit and finished",
+      "type": "object",
+      "required": ["environment", "commit", "finished"],
+      "additionalProperties": false,
+      "properties": {
+        "environment": { "title": "The host name of the machine that ran it.", "type": "string", "minLength": 1 },
+        "commit": { "$ref": "#/$defs/sha" },
+        "finished": { "$ref": "#/$defs/time" }
+      }
+    },
+    "cache": {
+      "description": "cache holds status, reason, tree and environment",
+      "type": "object",
+      "required": ["status", "reason", "tree", "environment"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "title": "on: the run read and wrote the result cache. off: it did neither (no cache is configured, or the checkout is not clean). failed: the cache failed during the run, and the run went on without it.",
+          "enum": ["on", "off", "failed"]
+        },
+        "reason": {
+          "title": "Why the cache is off or failed; null when it is on.",
+          "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+        },
+        "tree": {
+          "title": "The checkout's tree, the key's tree; null when the cache is off.",
+          "anyOf": [{ "$ref": "#/$defs/sha" }, { "type": "null" }]
+        },
+        "environment": { "title": "The host name of this machine.", "type": "string", "minLength": 1 }
       }
     },
     "flake": {

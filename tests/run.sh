@@ -12,7 +12,10 @@ export GIT_CEILING_DIRECTORIES
 # must not find this clone through them and write a record into its .git. A
 # gate that runs this suite as a stage sets CI_ARTIFACTS_DIR: the suite's gates
 # must not write their reports there.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF PRE_COMMIT_FROM_REF CI_ARTIFACTS_DIR
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF PRE_COMMIT_FROM_REF CI_ARTIFACTS_DIR
+# The gate records what started it (gate.json entry_point); the suite's gates
+# are started by a command, whatever started the suite.
+unset CI_CD_ENTRY_POINT
 # The operator's shell may name a real deployment config. The suite's gates use
 # none, and the cases that need one write their own.
 unset CI_CD_DEPLOYMENT_CONFIG
@@ -2937,6 +2940,278 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   "$ROOT/bin/ci" vulns --working-directory "$STAGES_DIR/vulns" >"$STAGES_DIR/vulns-skip.out" 2>&1 ||
     fail "a skipped vulns stage leaves the default threshold: $(cat "$STAGES_DIR/vulns-skip.out")"
   assert_contains "$STAGES_DIR/vulns-skip.out" "no new findings at or above high"
+
+  # The result cache: a stage with a stored pass for the checkout's tree does not run.
+  (
+    CACHE_DIR="$STAGES_DIR/cache"
+    STORE="$CACHE_DIR/store/results"
+    mkdir -p "$CACHE_DIR"
+    printf '{ "releaseAge": "7 days" }\n' >"$CACHE_DIR/policy.json"
+    # Writes the deployment config $1 with the cache location $2.
+    cache_config() {
+      printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "%s", "keep_days": 30, "run_log": "runs" } }\n' \
+        "$2" >|"$CACHE_DIR/$1"
+    }
+    cache_config config.json store
+    CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/config.json"
+    export CI_CD_DEPLOYMENT_CONFIG
+    # The number of entries of the stage $1 for the tree $2; with $3 = drop, removes them first.
+    entries() {
+      node -e '
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const [dir, stage, tree, drop] = process.argv.slice(1);
+        const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name)) : [];
+        const found = names.filter((name) => {
+          const entry = JSON.parse(fs.readFileSync(path.join(dir, name, "entry.json"), "utf8"));
+          return entry.stage === stage && entry.tree === tree;
+        });
+        if (drop === "drop") for (const name of found) fs.rmSync(path.join(dir, name), { recursive: true });
+        console.log(drop === "drop" ? 0 : found.length);
+      ' "$STORE" "$1" "$2" "${3:-}"
+    }
+    # gate.json $1 reuses each stage of $4 from the gate.json $2 of the commit $3:
+    # the stage did not run, and its saved seconds are the seconds of $2.
+    assert_reused() {
+      node -e '
+        const fs = require("node:fs");
+        const [now, first] = process.argv.slice(1, 3).map((file) => JSON.parse(fs.readFileSync(file, "utf8")));
+        for (const name of process.argv[4].split(" ")) {
+          const stage = now.stages.find((s) => s.name === name);
+          const ran = first.stages.find((s) => s.name === name);
+          const ok = stage.status === "pass" && stage.cache === "reused" && stage.seconds === null &&
+            stage.exit_code === null && stage.saved_seconds === ran.seconds && ran.cache === "ran" &&
+            stage.from.commit === process.argv[3] && stage.from.environment === require("node:os").hostname() &&
+            stage.from.finished >= first.started && stage.from.finished <= first.finished;
+          if (!ok) {
+            console.error(`${name}: ${JSON.stringify(stage)}; the run that stored it: ${JSON.stringify(ran)}`);
+            process.exit(1);
+          }
+        }
+      ' "$1" "$2" "$3" "$4" || fail "$1 must reuse $4 from $2"
+    }
+    # The stages that started in the output $1, in order.
+    started() {
+      grep -E '^ci-cd: stage [a-z0-9]+$' "$1" | cut -d ' ' -f 3 | tr '\n' ' '
+    }
+
+    # A repo whose stage reports are ignored by git, so a run leaves the checkout clean.
+    v2_repo cached gate-v2-full
+    edit_config cached 'c.stages.lint.commands = ["echo stage-ran-lint"]; c.stages.typecheck = { commands: ["echo stage-ran-typecheck"] }'
+    printf 'reports/\nout/\n' >"$STAGES_DIR/cached/.gitignore"
+    git_commit "$STAGES_DIR/cached" cacheable
+    TREE=$(git -C "$STAGES_DIR/cached" rev-parse 'HEAD^{tree}')
+    covered 90 80
+    v2_gate cached
+    assert_code 0 "the first gate of a tree"
+    assert_gate_schema "$RESULT"
+    assert_json "$RESULT" "r.cache.status === 'on' && r.cache.reason === null && r.cache.tree === '$TREE'"
+    assert_json "$RESULT" "r.cache.environment === require('node:os').hostname() && r.entry_point === 'command'"
+    assert_json "$RESULT" "r.stages.map((s) => s.name + ':' + s.cache).join(' ') ===
+      'setup:null lint:ran typecheck:ran unit:ran integration:ran e2e:null coverage:null vulns:null'"
+    assert_json "$RESULT" "r.stages.every((s) => s.saved_seconds === null && s.from === null)"
+    test "$(started "$STAGES_DIR/cached.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+      fail "the first gate must run every stage: $(cat "$STAGES_DIR/cached.out")"
+    FIRST_HEAD=$HEAD
+    cp "$RESULT" "$STAGES_DIR/cached-first.json"
+
+    # A second gate of the tree runs no stored stage and no setup; coverage
+    # reads the restored reports, and coverage and vulns run.
+    covered 90 80
+    v2_gate cached
+    assert_code 0 "the second gate of a tree"
+    assert_gate_schema "$RESULT"
+    assert_not_contains 'stage-ran-' "$STAGES_DIR/cached.out"
+    assert_stages "$RESULT" 'setup:skip lint:pass typecheck:pass unit:pass integration:pass e2e:skip coverage:pass vulns:pass'
+    assert_json "$RESULT" "r.stages[0].reason === 'no stored stage had to run: each one was reused or skipped'"
+    assert_reused "$RESULT" "$STAGES_DIR/cached-first.json" "$FIRST_HEAD" 'lint typecheck unit integration'
+    test "$(started "$STAGES_DIR/cached.out")" = 'coverage vulns ' ||
+      fail "the second gate must run only coverage and vulns: $(cat "$STAGES_DIR/cached.out")"
+    assert_contains "$STAGES_DIR/cached.out" "ci-cd: stage unit: reused: it passed in "
+    assert_json "$RESULT" "JSON.stringify(r.coverage) === JSON.stringify(require('$STAGES_DIR/cached-first.json').coverage)"
+    assert_json "$RESULT" "r.coverage.changed_lines === 90 && r.coverage.total === 80 && r.vulns.schema === 'ci-cd-vulns/v1'"
+    cached_reports="$(dirname "$RESULT")/unit/coverage.lcov $(dirname "$RESULT")/integration/coverage.lcov"
+    test "$(diff_cover_args 1 | cut -d' ' -f1-2)" = "$cached_reports" ||
+      fail "coverage must read the restored reports: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+    for file in unit/junit.xml unit/coverage.lcov integration/junit.xml integration/coverage.lcov; do
+      assert_file_exists "$(dirname "$RESULT")/$file"
+    done
+    git -C "$STAGES_DIR/cached" status --porcelain --untracked-files=all >|"$STAGES_DIR/cached.status"
+    test ! -s "$STAGES_DIR/cached.status" || fail "a reused stage must change no file of the checkout"
+
+    # entry_point: CI_CD_ENTRY_POINT, else hook when pre-commit started the run.
+    env CI_CD_ENTRY_POINT=bl PRE_COMMIT=1 "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/cached" >/dev/null 2>&1
+    assert_json "$RESULT" "r.entry_point === 'bl'"
+    env PRE_COMMIT=1 "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/cached" >/dev/null 2>&1
+    assert_json "$RESULT" "r.entry_point === 'hook'"
+
+    # Another clone of the repo with the same tree reuses the stored passes.
+    git clone -q "$STAGES_DIR/cached" "$STAGES_DIR/cached-clone"
+    v2_gate cached-clone
+    assert_code 0 "a gate in another clone"
+    assert_not_contains 'stage-ran-' "$STAGES_DIR/cached-clone.out"
+    assert_reused "$RESULT" "$STAGES_DIR/cached-first.json" "$FIRST_HEAD" 'lint typecheck unit integration'
+
+    # After a commit that changes a tracked file, every stored stage runs again, after setup.
+    printf 'changed\n' >>"$STAGES_DIR/cached/app/README.md"
+    git_commit "$STAGES_DIR/cached" changed
+    v2_gate cached
+    assert_code 0 "a gate of a changed tree"
+    test "$(started "$STAGES_DIR/cached.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+      fail "a changed tree must run setup and every stored stage: $(cat "$STAGES_DIR/cached.out")"
+    assert_json "$RESULT" "r.stages.filter((s) => s.cache === 'reused').length === 0"
+
+    # A pass that ci check stored is reused by the gate of the same tree.
+    printf 'checked\n' >>"$STAGES_DIR/cached/app/README.md"
+    git_commit "$STAGES_DIR/cached" checked
+    env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" check HEAD --working-directory "$STAGES_DIR/cached" \
+      >|"$STAGES_DIR/cached-check.out" 2>&1 || fail "the check must pass: $(cat "$STAGES_DIR/cached-check.out")"
+    CHECKED_HEAD=$(git -C "$STAGES_DIR/cached" rev-parse HEAD)
+    CHECKED_TREE=$(git -C "$STAGES_DIR/cached" rev-parse 'HEAD^{tree}')
+    cp "$STAGES_DIR/cached/.git/ci-cd/gate/$CHECKED_HEAD/gate.json" "$STAGES_DIR/cached-checked.json"
+    v2_gate cached
+    assert_code 0 "a gate after ci check"
+    assert_not_contains 'stage-ran-' "$STAGES_DIR/cached.out"
+    assert_reused "$RESULT" "$STAGES_DIR/cached-checked.json" "$CHECKED_HEAD" 'lint typecheck unit integration'
+
+    # With only some stages stored, the others run, after one setup.
+    entries unit "$CHECKED_TREE" drop >/dev/null
+    v2_gate cached
+    assert_code 0 "a gate with the unit entry missing"
+    test "$(started "$STAGES_DIR/cached.out")" = 'setup unit coverage vulns ' ||
+      fail "only setup and unit may run before coverage: $(cat "$STAGES_DIR/cached.out")"
+    test "$(grep -c '^stage-ran-setup$' "$STAGES_DIR/cached.out")" -eq 1 || fail "setup must run once"
+    assert_json "$RESULT" "r.stages.map((s) => s.name + ':' + s.cache).join(' ') ===
+      'setup:null lint:reused typecheck:reused unit:ran integration:reused e2e:null coverage:null vulns:null'"
+    test "$(entries unit "$CHECKED_TREE")" -eq 1 || fail "the unit stage that ran must be stored"
+
+    # A stage that fails is not stored: the next gate of the tree runs it again.
+    edit_config cached 'c.stages.lint.commands.push("exit 3")'
+    git_commit "$STAGES_DIR/cached" lint-fails
+    FAILING_TREE=$(git -C "$STAGES_DIR/cached" rev-parse 'HEAD^{tree}')
+    v2_gate cached
+    assert_code 1 "a gate whose lint fails"
+    test "$(entries lint "$FAILING_TREE")" -eq 0 || fail "a failed stage must not be stored"
+    test "$(entries unit "$FAILING_TREE")" -eq 1 || fail "the passed unit stage must be stored"
+    v2_gate cached
+    assert_code 1 "the second gate whose lint fails"
+    test "$(started "$STAGES_DIR/cached.out")" = 'setup lint coverage vulns ' ||
+      fail "the failed lint must run again, after setup: $(cat "$STAGES_DIR/cached.out")"
+    assert_json "$RESULT" "r.stages[1].status === 'fail' && r.stages[1].cache === 'ran' && r.stages[3].cache === 'reused'"
+    git -C "$STAGES_DIR/cached" reset -q --hard HEAD^
+
+    # A checkout that is not clean runs every stage, stores nothing and says why.
+    for dirty in 'printf "new\\n" >"$STAGES_DIR/cached/untracked.txt"' \
+      'printf "edit\\n" >>"$STAGES_DIR/cached/app/README.md"'; do
+      eval "$dirty"
+      ls "$STORE" >|"$STAGES_DIR/cached-store.before"
+      v2_gate cached
+      assert_code 0 "a gate of a checkout that is not clean ($dirty)"
+      assert_gate_schema "$RESULT"
+      test "$(started "$STAGES_DIR/cached.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+        fail "a checkout that is not clean must run every stage: $(cat "$STAGES_DIR/cached.out")"
+      ls "$STORE" | cmp -s - "$STAGES_DIR/cached-store.before" || fail "a checkout that is not clean must store nothing"
+      test "$(grep -c '^ci-cd: cache: ' "$STAGES_DIR/cached.out")" -eq 1 || fail "one line must say why the cache is off"
+      assert_contains "$STAGES_DIR/cached.out" \
+        'ci-cd: cache: off: the checkout has an uncommitted change or an untracked file; every stage runs and none is stored'
+      assert_json "$RESULT" "r.cache.status === 'off' && r.cache.reason.startsWith('the checkout has an uncommitted change') && r.cache.tree === null"
+      rm -f "$STAGES_DIR/cached/untracked.txt"
+      git -C "$STAGES_DIR/cached" checkout -q -- .
+    done
+
+    # Without a deployment config, every stage runs as before, with one line that says so.
+    (
+      unset CI_CD_DEPLOYMENT_CONFIG
+      v2_gate cached
+      assert_code 0 "a gate without a deployment config"
+      assert_gate_schema "$RESULT"
+      test "$(started "$STAGES_DIR/cached.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+        fail "a gate without a config must run every stage: $(cat "$STAGES_DIR/cached.out")"
+      test "$(grep -c '^ci-cd: cache: ' "$STAGES_DIR/cached.out")" -eq 1 || fail "one line must say that no cache is configured"
+      assert_contains "$STAGES_DIR/cached.out" \
+        'ci-cd: cache: off: no cache is configured (CI_CD_DEPLOYMENT_CONFIG is not set); every stage runs'
+      assert_json "$RESULT" "r.cache.status === 'off' && r.cache.reason.startsWith('no cache is configured')"
+    ) || exit 1
+
+    # A location that cannot be written: the verdict and exit code of a run with
+    # no cache, one warning with the path and the error, and cache.status failed.
+    printf 'read-only\n' >>"$STAGES_DIR/cached/app/README.md"
+    git_commit "$STAGES_DIR/cached" read-only
+    mkdir -p "$CACHE_DIR/read-only"
+    chmod 555 "$CACHE_DIR/read-only"
+    cache_config read-only.json read-only
+    # The gate of HEAD with the read-only cache, then with no cache: both exit $1 with the verdict $2.
+    read_only_gate() {
+      (
+        CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/read-only.json"
+        v2_gate cached
+        assert_code "$1" "a gate with a read-only cache"
+        assert_gate_schema "$RESULT"
+        test "$(grep -c 'ci-cd: warning: the result cache failed' "$STAGES_DIR/cached.out")" -eq 1 ||
+          fail "a read-only cache must print one warning: $(cat "$STAGES_DIR/cached.out")"
+        grep -qE "^ci-cd: warning: the result cache failed, and the gate goes on without it: $CACHE_DIR/read-only/results/[0-9a-f]{64}: EACCES" \
+          "$STAGES_DIR/cached.out" || fail "the warning must name the path and the error: $(cat "$STAGES_DIR/cached.out")"
+        assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.includes('EACCES') && r.verdict === '$2'"
+        unset CI_CD_DEPLOYMENT_CONFIG
+        v2_gate cached
+        assert_code "$1" "the same gate with no cache"
+        assert_json "$RESULT" "r.verdict === '$2'"
+      ) || exit 1
+    }
+    read_only_gate 0 pass
+    edit_config cached 'c.stages.unit.commands.push("exit 4")'
+    git_commit "$STAGES_DIR/cached" unit-fails
+    read_only_gate 1 fail
+    chmod 755 "$CACHE_DIR/read-only"
+    git -C "$STAGES_DIR/cached" reset -q --hard HEAD~2
+
+    # A run that stores an entry removes the entries that no run used for
+    # keep_days days, and keeps the others. A run that stores nothing removes nothing.
+    OLD="$STORE/$(printf 'a%.0s' $(seq 64))"
+    YOUNG="$STORE/$(printf 'b%.0s' $(seq 64))"
+    mkdir -p "$OLD" "$YOUNG"
+    : >"$OLD/entry.json"
+    : >"$YOUNG/entry.json"
+    touch -d '31 days ago' "$OLD/entry.json"
+    touch -d '29 days ago' "$YOUNG/entry.json"
+    v2_gate cached
+    assert_code 0 "a gate that stores nothing"
+    test "$(started "$STAGES_DIR/cached.out")" = 'coverage vulns ' || fail "every stored stage must be reused: $(cat "$STAGES_DIR/cached.out")"
+    test -d "$OLD" || fail "a run that stores nothing must remove nothing"
+    printf 'removal\n' >>"$STAGES_DIR/cached/app/README.md"
+    git_commit "$STAGES_DIR/cached" removal
+    v2_gate cached
+    assert_code 0 "a gate that stores entries"
+    test ! -e "$OLD" || fail "a run that stores an entry must remove an entry older than keep_days"
+    test -d "$YOUNG" || fail "a run must keep an entry younger than keep_days"
+
+    # A reused stage reports its flakes and quarantined tests as the run that stored it.
+    v2_repo retry-cached gate-v2-retry
+    printf 'reports/\n' >"$STAGES_DIR/retry-cached/.gitignore"
+    git_commit "$STAGES_DIR/retry-cached" ignore
+    for row in "flaky flakes [{ stage: 'unit', id: 'test/math.test.js::adds' }]" \
+      "quarantined quarantined [{ stage: 'unit', id: 'test/math.test.js::slow network', bug: 'BUG-7' }]"; do
+      set -- $row
+      RETRY_CASE=$1
+      field=$2
+      shift 2
+      printf '%s\n' "$RETRY_CASE" >|"$STAGES_DIR/retry-cached/case.txt"
+      git_commit "$STAGES_DIR/retry-cached" "$RETRY_CASE"
+      rm -f "$RETRY_MARKER"
+      v2_gate retry-cached --mode full
+      assert_code 0 "the first gate of the $RETRY_CASE case"
+      assert_json "$RESULT" "JSON.stringify(r.$field) === JSON.stringify($*)"
+      cp "$RESULT" "$STAGES_DIR/retry-cached-first.json"
+      rm -f "$RETRY_MARKER"
+      v2_gate retry-cached --mode full
+      assert_code 0 "the second gate of the $RETRY_CASE case"
+      assert_gate_schema "$RESULT"
+      assert_reused "$RESULT" "$STAGES_DIR/retry-cached-first.json" "$HEAD" unit
+      assert_json "$RESULT" "JSON.stringify(r.$field) === JSON.stringify($*)"
+      assert_json "$RESULT" "JSON.stringify([r.flakes, r.quarantined]) === JSON.stringify([require('$STAGES_DIR/retry-cached-first.json').flakes, require('$STAGES_DIR/retry-cached-first.json').quarantined])"
+      assert_not_contains 'running it once more|quarantined test failed' "$STAGES_DIR/retry-cached.out"
+    done
+  ) || exit 1
 ) || exit 1
 
 printf 'test: provider-agnostic guards\n'

@@ -270,6 +270,58 @@ The base of a push is `PRE_COMMIT_FROM_REF` when it names a commit. Otherwise
 `origin/HEAD`, `origin/main` that exists, as for `vulns`. When there is no
 base, the fast check runs `setup`.
 
+### The result cache
+
+A `gate` or `check` with a deployment config (`CI_CD_DEPLOYMENT_CONFIG`, see
+[Fixing findings](#fixing-findings)) keeps the pass of a stage in the result
+cache at `cache.location`. A later run of the same tree reuses that pass, and
+the stage does not run. Every entry point uses the same cache: a person's
+command, a git hook, a CI job, and every clone and worktree on the machine.
+
+- **The key.** A stage's key is the SHA-256 of its stage name, the tree of
+  `HEAD` in the checkout that the stages run in (`HEAD^{tree}`), the mode, and
+  the run's `--target` and `--platform`. A change to any tracked file, also
+  `.ci-cd.json` or a lockfile, gives a new key. Two commits with the same tree
+  share their entries. Nothing outside the repo is in the key.
+- **What is stored.** `lint`, `typecheck`, `unit`, `integration` and `e2e`,
+  when they are not skipped. Only a pass is stored, with the stage's seconds,
+  its flakes and quarantined tests, and a test stage's collected reports. A
+  stage that fails is not stored, so the next run of the tree runs it again.
+- **A reused stage** has the status `pass`. Its reports are copied into the
+  run's reports directory, where a run of the stage puts them, and the run
+  adds its flakes and quarantined tests to `gate.json`. The run changes no
+  file of the checkout.
+- **`setup`** is never stored. It runs directly before the first stored stage
+  that must run. When every stored stage is reused or skipped, `setup` does
+  not run: its status is `skip`, with the reason
+  `no stored stage had to run: each one was reused or skipped`. The fast
+  mode's own rule (no lockfile changed) is asked first.
+- **`coverage` and `vulns`** are never stored and run in every run.
+  `coverage` compares with the base, which is outside the tree, and reads the
+  coverage reports of this run, restored or new. `vulns` reads the advisory
+  database.
+- **A clean checkout.** The run uses the cache only when
+  `git status --porcelain` shows nothing at its start: no change to a tracked
+  file, and no untracked file that git does not ignore. So a stage's reports
+  must be in a path that git ignores. Otherwise every stage runs, nothing is
+  stored, and the run prints one line that says why. Before each write, the
+  run checks again that the checkout is clean and at the key's tree; if not,
+  it stores nothing for that stage.
+- **No config.** Without `CI_CD_DEPLOYMENT_CONFIG`, every stage runs, and the
+  run prints one line that says that no cache is configured.
+- **A cache that fails** never changes the verdict. A read that fails counts as
+  no entry, and the stage runs; a write that fails stores nothing. The run
+  prints one warning with the path and the error, once, and `gate.json` has
+  `cache.status: "failed"`.
+- **Removal.** A run that stored an entry removes each entry that no run used
+  for `cache.keep_days` days, and each unfinished write older than one day.
+  A run that reuses an entry marks it as used.
+
+An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
+stage, the key's parts, the commit and host name of the run that stored it
+and its result, and `reports/`. A coverage report must name the repo's files
+by a path relative to the repo, so that another checkout can use it.
+
 ### The coverage stage
 
 The `coverage` stage runs in full mode only. It needs
@@ -365,13 +417,18 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
       "reason": null,
       "seconds": 41.2,
       "exit_code": 1,
-      "reran": false
+      "reran": false,
+      "cache": "ran",
+      "saved_seconds": null,
+      "from": null
     }
   ],
   "flakes": [],
   "quarantined": [],
   "coverage": null,
-  "vulns": null
+  "vulns": null,
+  "cache": { "status": "on", "reason": null, "tree": "<40 hex>", "environment": "<host name>" },
+  "entry_point": "command"
 }
 ```
 
@@ -388,6 +445,23 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
 - `coverage` is `{ "changed_lines", "threshold", "total", "floor" }`: the two
   figures of the `coverage` stage and their limits, when it got them.
 - `vulns` is the `ci-cd-vulns/v1` report of the `vulns` stage when it ran.
+- A stage's `cache` is `reused` when its stored pass counts and it did not
+  run, `ran` when a stage that the cache stores ran, and `null` for `setup`,
+  `coverage` and `vulns` and for a stage that did not run (see
+  [The result cache](#the-result-cache)). A reused stage has `seconds` and
+  `exit_code` `null`, `saved_seconds`, the seconds of the run that stored it,
+  and `from`, that run's `{ "environment", "commit", "finished" }`: its host
+  name, the commit it ran on and when it stored the pass. For any other stage
+  `saved_seconds` and `from` are `null`.
+- The top-level `cache` is `{ "status", "reason", "tree", "environment" }`.
+  `status` is `on` when the run used the cache, `off` when it did not (no
+  deployment config, or a checkout that is not clean), and `failed` when the
+  cache failed during the run. `reason` says why it is `off` or `failed`, and
+  is `null` when it is `on`. `tree` is the key's tree, `null` when the cache
+  is `off`. `environment` is this machine's host name.
+- `entry_point` says what started the run: the value of `CI_CD_ENTRY_POINT`
+  when it is set, else `hook` when pre-commit started it (pre-commit sets
+  `PRE_COMMIT`), else `command`.
 - Every property is always present, `null` when it does not apply.
 
 The check record keeps its shape (see [Checking One Commit](#checking-one-commit)):
@@ -833,8 +907,9 @@ value must read `<n> days`, for example `"7 days"`; anything else is an error.
 
 A relative path starts at this config's directory. A config with no `cache`
 block, a missing key, an empty path, a bad `keep_days` or a key that the schema
-does not name is an error that names the file and the key. How the gate uses
-the cache is described in [Contract v2](#contract-v2).
+does not name is an error that names the file and the key: `gate` and `check`
+stop before any stage. How the gate uses the cache is described in
+[The result cache](#the-result-cache).
 
 `--ages` and `--fix` fail without a config. `bin/ci gate` without one behaves as
 described above, so a contributor with no deployment is not stopped.
