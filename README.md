@@ -364,6 +364,8 @@ one short line needs no lock: the operating system writes it whole.
 - An append that fails never changes the verdict. It is a failure of the
   cache: the run prints the one warning, with the path of the run log and the
   error, and `gate.json` has `cache.status: "failed"`.
+- An append that stopped part way can leave a last line with no newline. The
+  next append then starts with a newline, so only that partial line is lost.
 
 A record has the schema
 [`schema/ci-cd-run.schema.json`](schema/ci-cd-run.schema.json):
@@ -712,7 +714,9 @@ that day, in UTC, as `finished` is. `--json` prints the rows as a JSON array
 of `{ "repo", "entry_point", "runs", "stages_ran", "seconds_ran",
 "stages_reused", "seconds_saved" }`. A line that is not JSON, or not a record
 by its schema, is skipped, and one line on stderr says how many. With no run
-log, `stats` prints no row (`[]` with `--json`) and exits 0. Without
+log, `stats` prints no row (`[]` with `--json`) and exits 0. If the run log or
+one of its files cannot be read, `stats` fails with one line that names the
+path and the error. Without
 `CI_CD_DEPLOYMENT_CONFIG`, it fails with a message that names the variable.
 
 `vulns` scans the checkout's lockfiles for known vulnerabilities with
