@@ -1649,7 +1649,9 @@ FIX_PATH="$FIX_TOOLS/bin:$OSV_PATH"
 AGE_DIR="$TMP_ROOT/deployment"
 mkdir -p "$AGE_DIR"
 printf '{ "the_age": "7 days" }\n' >"$AGE_DIR/ages.json"
-printf '{ "release_age": { "file": "ages.json", "key": "the_age" }, "gate_on_aged_fix": ["Go"] }\n' >"$AGE_DIR/config.json"
+# Every deployment config sets the cache block.
+CACHE_BLOCK='"cache": { "location": "cache", "keep_days": 30, "run_log": "cache/runs" }'
+printf '{ "release_age": { "file": "ages.json", "key": "the_age" }, "gate_on_aged_fix": ["Go"], %s }\n' "$CACHE_BLOCK" >"$AGE_DIR/config.json"
 REGISTRY_LOG="$TMP_ROOT/registry.log"
 UPGRADE_LOG="$TMP_ROOT/upgrade.log"
 AGED_DATE=2021-02-20T00:00:00Z
@@ -1803,14 +1805,18 @@ test "$COMPARE_CODE" -eq 1 || fail "--fix without a deployment config must fail"
 assert_contains "$COMPARE_DIR/no-config.out" "--fix needs a release age"
 
 printf '{ "the_age": "a week" }\n' >"$AGE_DIR/bad-ages.json"
-printf '{ "release_age": { "file": "bad-ages.json", "key": "the_age" } }\n' >"$AGE_DIR/bad-config.json"
+printf '{ "release_age": { "file": "bad-ages.json", "key": "the_age" }, %s }\n' "$CACHE_BLOCK" >"$AGE_DIR/bad-config.json"
 base_repo bad-age "$WITH_FIX"
 AGED_ENV="CI_CD_DEPLOYMENT_CONFIG=$AGE_DIR/bad-config.json" aged bad-age --ages
 test "$COMPARE_CODE" -eq 1 || fail "an age that is not <n> days must fail"
 assert_contains "$COMPARE_DIR/bad-age.out" "the_age in $AGE_DIR/bad-ages.json must read '<n> days'"
-printf '{ "release_age": { "file": "ages.json" } }\n' >"$AGE_DIR/no-key.json"
+printf '{ "release_age": { "file": "ages.json" }, %s }\n' "$CACHE_BLOCK" >"$AGE_DIR/no-key.json"
 AGED_ENV="CI_CD_DEPLOYMENT_CONFIG=$AGE_DIR/no-key.json" aged bad-age --ages
 assert_contains "$COMPARE_DIR/bad-age.out" "release_age needs a file and a key"
+printf '{ "release_age": { "file": "ages.json", "key": "the_age" } }\n' >"$AGE_DIR/no-cache.json"
+AGED_ENV="CI_CD_DEPLOYMENT_CONFIG=$AGE_DIR/no-cache.json" aged bad-age --ages
+test "$COMPARE_CODE" -eq 1 || fail "a deployment config with no cache block must fail"
+assert_contains "$COMPARE_DIR/bad-age.out" "deployment config $AGE_DIR/no-cache.json: cache must be an object"
 AGED_ENV="CI_CD_DEPLOYMENT_CONFIG=$AGE_DIR/missing.json" aged bad-age --ages
 assert_contains "$COMPARE_DIR/bad-age.out" "cannot read deployment config"
 

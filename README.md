@@ -814,7 +814,8 @@ names its own JSON file with `CI_CD_DEPLOYMENT_CONFIG`
 ```json
 {
   "release_age": { "file": "policy.json", "key": "releaseAge" },
-  "gate_on_aged_fix": ["Go"]
+  "gate_on_aged_fix": ["Go"],
+  "cache": { "location": "../.cache/ci-cd", "keep_days": 30, "run_log": "../.cache/ci-cd/runs" }
 }
 ```
 
@@ -822,6 +823,18 @@ names its own JSON file with `CI_CD_DEPLOYMENT_CONFIG`
 that JSON file, so the age can stay in a file the deployment already keeps. Its
 value must read `<n> days`, for example `"7 days"`; anything else is an error.
 `gate_on_aged_fix` lists OSV ecosystems the gate holds to the age (below).
+
+`cache` is required, and each of its three keys must be set:
+
+- `location`: the directory that holds the gate's stored results.
+- `keep_days`: a whole number above 0. A stored result that no run used for
+  this many days is removed.
+- `run_log`: the directory that holds the records of the gate's runs.
+
+A relative path starts at this config's directory. A config with no `cache`
+block, a missing key, an empty path or a bad `keep_days` is an error that names
+the file and the key. How the gate uses the cache is described in
+[Contract v2](#contract-v2).
 `--ages` and `--fix` fail without a config. `bin/ci gate` without one behaves as
 described above, so a contributor with no deployment is not stopped.
 

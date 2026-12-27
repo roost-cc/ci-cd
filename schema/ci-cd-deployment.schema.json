@@ -4,7 +4,7 @@
   "title": "ci-cd deployment config",
   "description": "A file a deployment owns, named by CI_CD_DEPLOYMENT_CONFIG. ci-cd holds no release age.",
   "type": "object",
-  "required": ["release_age"],
+  "required": ["release_age", "cache"],
   "additionalProperties": true,
   "properties": {
     "release_age": {
@@ -30,6 +30,29 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 },
       "examples": [["Go"]]
+    },
+    "cache": {
+      "description": "The result cache of `bin/ci gate`. Every key must be set.",
+      "type": "object",
+      "required": ["location", "keep_days", "run_log"],
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "description": "The directory that holds the stored results. A relative path starts at this config's directory.",
+          "type": "string",
+          "minLength": 1
+        },
+        "keep_days": {
+          "description": "A stored result that no run used for this many days is removed.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_log": {
+          "description": "The directory that holds the records of the runs. A relative path starts at this config's directory.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   }
 }
