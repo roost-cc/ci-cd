@@ -47,7 +47,8 @@
           "tree": "4444444444444444444444444444444444444444",
           "environment": "queue-vm"
         },
-        "entry_point": "command"
+        "entry_point": "command",
+        "contradicted": []
       }
     }
   ],
