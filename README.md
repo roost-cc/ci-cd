@@ -832,8 +832,8 @@ value must read `<n> days`, for example `"7 days"`; anything else is an error.
 - `run_log`: the directory that holds the records of the gate's runs.
 
 A relative path starts at this config's directory. A config with no `cache`
-block, a missing key, an empty path or a bad `keep_days` is an error that names
-the file and the key. How the gate uses the cache is described in
+block, a missing key, an empty path, a bad `keep_days` or a key that the schema
+does not name is an error that names the file and the key. How the gate uses the cache is described in
 [Contract v2](#contract-v2).
 `--ages` and `--fix` fail without a config. `bin/ci gate` without one behaves as
 described above, so a contributor with no deployment is not stopped.

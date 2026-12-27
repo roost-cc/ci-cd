@@ -100,12 +100,20 @@ describe('the deployment config', () => {
     ['a keep_days of 0', { location: 'c', keep_days: 0, run_log: 'r' }, 'cache.keep_days'],
     ['a fractional keep_days', { location: 'c', keep_days: 1.5, run_log: 'r' }, 'cache.keep_days'],
     ['a keep_days as text', { location: 'c', keep_days: '30', run_log: 'r' }, 'cache.keep_days'],
+    ['a key the schema does not name', { location: 'c', keep_days: 3, run_log: 'r', keepdays: 1 }, 'cache.keepdays'],
   ];
   for (const [name, cache, key] of bad) {
     test(`fails on ${name}, naming the file and the key`, async (t) => {
       const { path, error } = await load(t, cache);
       assert.ok(error instanceof RunnerError, `expected a RunnerError, got ${error}`);
       assert.match(error.message, new RegExp(`${path.replaceAll('/', '\\/')}: ${key.replace('.', '\\.')}\\b`));
+    });
+
+    test(`the schema refuses ${name} too`, async () => {
+      const { default: Ajv2020 } = await import('ajv/dist/2020.js');
+      const schema = JSON.parse(readFileSync(new URL('schema/ci-cd-deployment.schema.json', ROOT), 'utf8'));
+      const config = { release_age: { file: 'ages.json', key: 'age' }, ...(cache === undefined ? {} : { cache }) };
+      assert.equal(new Ajv2020().compile(schema)(config), false);
     });
   }
 });
