@@ -127,6 +127,20 @@ describe('appendRecord', () => {
     );
   });
 
+  test('after a partial last line with no newline, starts the record on a line of its own', async (t) => {
+    const dir = tempDir(t);
+    const path = join(dir, 'app.jsonl');
+    writeFileSync(path, `${JSON.stringify(record('app', 'hook'))}\n{"schema":"ci-cd-run/v1","fin`);
+    await appendRecord(dir, record('app', 'bl'), () => assert.fail('no failure'));
+    const { records, skipped } = await readRunLog(dir);
+    assert.equal(skipped, 1);
+    assert.deepEqual(
+      records.map((item) => item.entry_point),
+      ['hook', 'bl'],
+    );
+    assert.ok(readFileSync(path, 'utf8').endsWith('\n'));
+  });
+
   test('keeps a repo name with a slash inside the directory', async (t) => {
     const dir = tempDir(t);
     await appendRecord(dir, record('../a/b', 'hook'), () => assert.fail('no failure'));
