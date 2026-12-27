@@ -272,7 +272,7 @@ describe('an entry', () => {
     ['another schema', (entry) => (entry.schema = 'ci-cd-cache/v2')],
   ];
   for (const [name, change] of broken) {
-    test(`an entry with ${name} is reported and finds nothing`, async (t) => {
+    test(`an entry with ${name} is reported, finds nothing, and the next store replaces it`, async (t) => {
       const { cache, location, failures } = newCache(t);
       const { pass: stored, reports } = pass(t, repo(t));
       const key = await cache.store(stored, reports);
@@ -283,6 +283,10 @@ describe('an entry', () => {
       assert.equal(await cache.lookup(key), null);
       assert.equal(failures.length, 1);
       assert.match(failures[0].error.message, new RegExp(`^not a ${CACHE_SCHEMA} entry of key ${key}: `));
+      assert.equal(await cache.store(stored, reports), key);
+      assert.deepEqual(readdirSync(join(location, 'results')), [key]);
+      assert.equal((await cache.lookup(key)).commit, stored.commit);
+      assert.equal(failures.length, 1);
     });
   }
 });

@@ -3107,6 +3107,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     test "$(grep -c 'ci-cd: warning: the result cache failed' "$STAGES_DIR/cached.out")" -eq 1 ||
       fail "a malformed entry must print one warning: $(cat "$STAGES_DIR/cached.out")"
     assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.includes('flakes: is required')"
+    # The lint stage that ran replaced the malformed entry, so the next gate reuses it.
+    v2_gate cached
+    assert_code 0 "a gate after a malformed entry was replaced"
+    test "$(started "$STAGES_DIR/cached.out")" = 'coverage vulns ' ||
+      fail "the replaced lint entry must be reused: $(cat "$STAGES_DIR/cached.out")"
 
     # A stage that fails is not stored: the next gate of the tree runs it again.
     edit_config cached 'c.stages.lint.commands.push("exit 3")'
