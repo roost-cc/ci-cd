@@ -258,6 +258,10 @@ the checkout they start in.
   The budget is 60 s; `--budget-seconds <n>`, valid only with `--mode fast`,
   changes it.
 
+In both modes, a stored stage with a pass for the tree does not run, and
+`setup` runs only when a stored stage has to run; see
+[The result cache](#the-result-cache).
+
 Without `--mode`, a `gate` that a push started (`PRE_COMMIT_REMOTE_BRANCH` is
 set) runs `fast` when `promotion` is `queue`, and `full` for any other
 `promotion`. Without a push, it runs `full`. So the hook entry is the same in
