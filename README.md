@@ -347,6 +347,56 @@ and its result, and `reports/`. The schema of `entry.json` is
 coverage report must name the repo's files by a path relative to the repo, so
 that another checkout can use it.
 
+#### The run log
+
+With a deployment config, each version 2 `gate` and `check` appends one record
+to the run log, the file `<cache.run_log>/<project name>.jsonl`. The project
+name is `project.name` of `.ci-cd.json`; a character other than a letter, a
+digit, `.`, `_` or `-` becomes `-` in the file name. The file is JSON Lines:
+one JSON object on each line. The run appends its record after the stages,
+for a pass and for a fail, and before it writes `gate.json`. One append of
+one short line needs no lock: the operating system writes it whole.
+
+- Without `CI_CD_DEPLOYMENT_CONFIG`, a run appends nothing.
+- An interrupted run appends nothing, as it writes no `gate.json`.
+- A run with the cache `off` (a checkout that is not clean) appends its record
+  too.
+- An append that fails never changes the verdict. It is a failure of the
+  cache: the run prints the one warning, with the path of the run log and the
+  error, and `gate.json` has `cache.status: "failed"`.
+
+A record has the schema
+[`schema/ci-cd-run.schema.json`](schema/ci-cd-run.schema.json):
+
+```json
+{
+  "schema": "ci-cd-run/v1",
+  "finished": "2026-12-08T09:04:10.000Z",
+  "repo": "app",
+  "entry_point": "hook",
+  "mode": "full",
+  "commit": "<40 hex>",
+  "tree": "<40 hex>",
+  "environment": "<host name>",
+  "verdict": "pass",
+  "cache": { "status": "on", "reason": null },
+  "stages": [
+    { "name": "setup", "status": "skip", "cache": null, "seconds": null, "saved_seconds": null },
+    { "name": "unit", "status": "pass", "cache": "reused", "seconds": null, "saved_seconds": 41.2 }
+  ]
+}
+```
+
+- `finished`, `entry_point`, `mode`, `commit` and `verdict` are those of
+  `gate.json`.
+- `repo` is the project name of `.ci-cd.json`.
+- `tree`, `environment`, and `cache` `status` and `reason` are those of the
+  top-level `cache` of `gate.json`: `tree` is `null` when the cache is `off`.
+- `stages` lists the stages of the mode, in order, each with the `name`,
+  `status`, `cache`, `seconds` and `saved_seconds` of `gate.json`.
+
+`bin/ci stats` totals the run log; see [Commands](#commands).
+
 ### The coverage stage
 
 The `coverage` stage runs in full mode only. It needs
@@ -581,6 +631,7 @@ bin/ci run test --config .ci-cd.json --target ci --platform linux/amd64
 bin/ci gate --config .ci-cd.json --target local --platform linux/amd64
 bin/ci check HEAD --target local --platform linux/amd64
 bin/ci vulns --working-directory . --fail-on high
+bin/ci stats --since 2026-12-01
 bin/ci queue serve --config queue.json
 bin/ci queue repro --config queue.json records/<job-id>.json
 ```
@@ -638,6 +689,31 @@ the same for an entry point that passes no option, such as a git hook; any
 other value of `CI_CD_FORCE`, except empty, is an error. A stage that fails
 against a stored pass is named, and its entry is removed; see
 [The result cache](#the-result-cache).
+
+`stats [--since <YYYY-MM-DD>] [--json]` reads the run log of the deployment
+config (see [The run log](#the-run-log)) and prints one row for each repo and
+entry point:
+
+```text
+repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved
+app   bl              2           9        412.6              4          351.0
+app   hook            1           2         21.4              4          351.0
+```
+
+- `runs`: the records.
+- `stages ran` and `seconds ran`: the stages that ran (a stage with
+  `seconds`), of every kind, and the sum of their seconds.
+- `stages reused` and `seconds saved`: the stages with `cache: "reused"`,
+  and the sum of their `saved_seconds`.
+
+The rows are sorted by repo, then by entry point; the seconds are rounded to
+tenths. `--since` counts only the runs that finished on or after the start of
+that day, in UTC, as `finished` is. `--json` prints the rows as a JSON array
+of `{ "repo", "entry_point", "runs", "stages_ran", "seconds_ran",
+"stages_reused", "seconds_saved" }`. A line that is not JSON, or not a record
+by its schema, is skipped, and one line on stderr says how many. With no run
+log, `stats` prints no row (`[]` with `--json`) and exits 0. Without
+`CI_CD_DEPLOYMENT_CONFIG`, it fails with a message that names the variable.
 
 `vulns` scans the checkout's lockfiles for known vulnerabilities with
 osv-scanner and fails on what the branch introduces. It needs no `.ci-cd.json`;
@@ -946,7 +1022,8 @@ value must read `<n> days`, for example `"7 days"`; anything else is an error.
 - `location`: the directory that holds the gate's stored results.
 - `keep_days`: a whole number above 0. A stored result that no run used for
   this many days is removed.
-- `run_log`: the directory that holds the records of the gate's runs.
+- `run_log`: the directory that holds the records of the gate's runs (see
+  [The run log](#the-run-log)).
 
 A relative path starts at this config's directory. A config with no `cache`
 block, a missing key, an empty path, a bad `keep_days` or a key that the schema
