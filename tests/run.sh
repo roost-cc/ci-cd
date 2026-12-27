@@ -3277,10 +3277,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_code 0 "the gate that stores every stage"
     assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
     ALL_RAN='setup:null lint:ran typecheck:ran unit:ran integration:ran e2e:null coverage:null vulns:null'
-    # gate.json $1 of a forced run that passed: every stored stage ran, none is contradicted.
+    # gate.json $1 of a forced run that passed: setup and every stored stage ran, none is contradicted.
     assert_forced() {
       assert_gate_schema "$1"
       assert_json "$1" "r.verdict === 'pass' && JSON.stringify(r.contradicted) === '[]'"
+      assert_json "$1" "r.stages[0].name === 'setup' && r.stages[0].status === 'pass'"
       assert_json "$1" "r.stages.map((s) => s.name + ':' + s.cache).join(' ') === '$ALL_RAN'"
     }
     v2_gate forced --force
