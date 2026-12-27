@@ -23,8 +23,7 @@
     "finished": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/time" },
     "repo": {
       "title": "The project.name of the repo's .ci-cd.json.",
-      "type": "string",
-      "minLength": 1
+      "$ref": "https://example.invalid/ci-cd.schema.json#/$defs/text"
     },
     "entry_point": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/entry_point" },
     "mode": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/mode" },

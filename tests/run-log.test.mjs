@@ -109,6 +109,12 @@ describe('runRecord', () => {
     assert.equal(made.tree, null);
     assert.deepEqual(await validateRunRecord(made), []);
   });
+
+  test('its schema refuses a repo name that .ci-cd.json refuses: empty or only spaces', async () => {
+    for (const repo of ['', '   ', '\n']) {
+      assert.notDeepEqual(await validateRunRecord(runRecord(gateResult(), repo)), [], JSON.stringify(repo));
+    }
+  });
 });
 
 describe('appendRecord', () => {
