@@ -287,6 +287,8 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   when they are not skipped. Only a pass is stored, with the stage's seconds,
   its flakes and quarantined tests, and a test stage's collected reports. A
   stage that fails is not stored, so the next run of the tree runs it again.
+  When `setup` fails, the full mode still runs the stages after it, but the
+  run stores none of them.
 - **A reused stage** has the status `pass`. Its reports are copied into the
   run's reports directory, where a run of the stage puts them, and the run
   adds its flakes and quarantined tests to `gate.json`. The run changes no

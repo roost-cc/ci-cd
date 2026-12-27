@@ -3100,6 +3100,23 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$RESULT" "r.stages[1].status === 'fail' && r.stages[1].cache === 'ran' && r.stages[3].cache === 'reused'"
     git -C "$STAGES_DIR/cached" reset -q --hard HEAD^
 
+    # The full mode runs the stages after a failed setup, and stores none of
+    # them: the next gate of the tree runs setup and those stages again.
+    edit_config cached 'c.stages.setup.commands.push("exit 2")'
+    git_commit "$STAGES_DIR/cached" setup-fails
+    SETUP_TREE=$(git -C "$STAGES_DIR/cached" rev-parse 'HEAD^{tree}')
+    for attempt in first second; do
+      v2_gate cached --mode full
+      assert_code 1 "the $attempt gate whose setup fails"
+      test "$(started "$STAGES_DIR/cached.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+        fail "the $attempt gate whose setup fails must run setup and every stored stage: $(cat "$STAGES_DIR/cached.out")"
+      assert_contains "$STAGES_DIR/cached.out" 'ci-cd: stage lint: not stored: setup failed in this run'
+      for stage in lint typecheck unit integration; do
+        test "$(entries "$stage" "$SETUP_TREE")" -eq 0 || fail "$stage must not be stored after a failed setup"
+      done
+    done
+    git -C "$STAGES_DIR/cached" reset -q --hard HEAD^
+
     # A checkout that is not clean runs every stage, stores nothing and says why.
     for dirty in 'printf "new\\n" >"$STAGES_DIR/cached/untracked.txt"' \
       'printf "edit\\n" >>"$STAGES_DIR/cached/app/README.md"'; do
