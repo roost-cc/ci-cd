@@ -1,0 +1,211 @@
+// The run log (lib/run-log.mjs): the record of a gate result, its append, the
+// read of a log, and the totals for each repo and entry point.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+
+import { appendRecord, formatTotals, readRunLog, runRecord, totals } from '../lib/run-log.mjs';
+import { validateRunRecord } from '../lib/schemas.mjs';
+
+const SHA = 'a'.repeat(40);
+const TREE = 'b'.repeat(40);
+
+/** A temp dir removed after the test. */
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-cd-run-log-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function stage(name, fields = {}) {
+  return {
+    name,
+    status: 'pass',
+    reason: null,
+    seconds: null,
+    exit_code: null,
+    reran: false,
+    cache: null,
+    saved_seconds: null,
+    from: null,
+    ...fields,
+  };
+}
+
+/** A gate.json of a full run that ran setup and lint, and reused unit. */
+function gateResult(fields = {}) {
+  return {
+    schema: 'ci-cd-gate/v1',
+    mode: 'full',
+    commit: SHA,
+    started: '2026-12-20T10:00:00.000Z',
+    finished: '2026-12-20T10:01:00.000Z',
+    verdict: 'pass',
+    over_budget: null,
+    stages: [
+      stage('setup', { seconds: 2.5, exit_code: 0 }),
+      stage('lint', { seconds: 4, exit_code: 0, cache: 'ran' }),
+      stage('unit', {
+        cache: 'reused',
+        saved_seconds: 30.2,
+        from: { environment: 'h', commit: SHA, finished: '2026-12-19T10:00:00.000Z' },
+      }),
+      stage('e2e', { status: 'skip', reason: 'none' }),
+    ],
+    flakes: [],
+    quarantined: [],
+    coverage: null,
+    vulns: null,
+    cache: { status: 'on', reason: null, tree: TREE, environment: 'host-1' },
+    entry_point: 'hook',
+    contradicted: [],
+    ...fields,
+  };
+}
+
+/** A record of `repo` and `entryPoint` that finished at `finished`. */
+function record(repo, entryPoint, finished = '2026-12-20T10:01:00.000Z') {
+  return runRecord(gateResult({ entry_point: entryPoint, finished }), repo);
+}
+
+describe('runRecord', () => {
+  test('holds the fields of the run and of each stage, and its schema accepts it', async () => {
+    const made = runRecord(gateResult(), 'app');
+    assert.deepEqual(made, {
+      schema: 'ci-cd-run/v1',
+      finished: '2026-12-20T10:01:00.000Z',
+      repo: 'app',
+      entry_point: 'hook',
+      mode: 'full',
+      commit: SHA,
+      tree: TREE,
+      environment: 'host-1',
+      verdict: 'pass',
+      cache: { status: 'on', reason: null },
+      stages: [
+        { name: 'setup', status: 'pass', cache: null, seconds: 2.5, saved_seconds: null },
+        { name: 'lint', status: 'pass', cache: 'ran', seconds: 4, saved_seconds: null },
+        { name: 'unit', status: 'pass', cache: 'reused', seconds: null, saved_seconds: 30.2 },
+        { name: 'e2e', status: 'skip', cache: null, seconds: null, saved_seconds: null },
+      ],
+    });
+    assert.deepEqual(await validateRunRecord(made), []);
+  });
+
+  test('of a failed run with no commit and the cache off', async () => {
+    const made = runRecord(
+      gateResult({
+        commit: null,
+        verdict: 'fail',
+        cache: { status: 'off', reason: 'not clean', tree: null, environment: 'host-1' },
+      }),
+      'app',
+    );
+    assert.equal(made.verdict, 'fail');
+    assert.deepEqual(made.cache, { status: 'off', reason: 'not clean' });
+    assert.equal(made.tree, null);
+    assert.deepEqual(await validateRunRecord(made), []);
+  });
+});
+
+describe('appendRecord', () => {
+  test('appends one line to <dir>/<repo>.jsonl, and makes the directory', async (t) => {
+    const dir = join(tempDir(t), 'runs', 'deep');
+    const failures = [];
+    const onFailure = (path, error) => failures.push({ path, error });
+    await appendRecord(dir, record('app', 'hook'), onFailure);
+    await appendRecord(dir, record('app', 'bl'), onFailure);
+    assert.deepEqual(failures, []);
+    const lines = readFileSync(join(dir, 'app.jsonl'), 'utf8').split('\n');
+    assert.equal(lines.length, 3);
+    assert.equal(lines[2], '');
+    assert.deepEqual(
+      lines.slice(0, 2).map((line) => JSON.parse(line).entry_point),
+      ['hook', 'bl'],
+    );
+  });
+
+  test('keeps a repo name with a slash inside the directory', async (t) => {
+    const dir = tempDir(t);
+    await appendRecord(dir, record('../a/b', 'hook'), () => assert.fail('no failure'));
+    assert.equal(JSON.parse(readFileSync(join(dir, '..-a-b.jsonl'), 'utf8')).repo, '../a/b');
+  });
+
+  test('reports a directory that cannot be written to onFailure, and throws nothing', async (t) => {
+    if (process.getuid?.() === 0) return t.skip('root ignores the mode');
+    const dir = join(tempDir(t), 'read-only');
+    // Empty, so the temp dir's removal needs no write to it.
+    mkdirSync(dir, { mode: 0o555 });
+    const failures = [];
+    await appendRecord(dir, record('app', 'hook'), (path, error) => failures.push({ path, error }));
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].path, join(dir, 'app.jsonl'));
+    assert.equal(failures[0].error.code, 'EACCES');
+  });
+});
+
+describe('readRunLog', () => {
+  test('reads every .jsonl file, and skips a line that is not JSON or not a record', async (t) => {
+    const dir = tempDir(t);
+    const lines = (...records) => records.map((item) => `${typeof item === 'string' ? item : JSON.stringify(item)}\n`).join('');
+    writeFileSync(join(dir, 'a.jsonl'), lines(record('a', 'hook'), '{ not json', record('a', 'bl')));
+    writeFileSync(join(dir, 'b.jsonl'), `${lines(record('b', 'hook'), { schema: 'ci-cd-run/v1' })}\n`);
+    writeFileSync(join(dir, 'notes.txt'), lines('not a log'));
+    const { records, skipped } = await readRunLog(dir);
+    assert.equal(skipped, 2);
+    assert.deepEqual(
+      records.map((item) => `${item.repo}:${item.entry_point}`),
+      ['a:hook', 'a:bl', 'b:hook'],
+    );
+  });
+
+  test('has no record and skips none when the directory is missing', async (t) => {
+    assert.deepEqual(await readRunLog(join(tempDir(t), 'none')), { records: [], skipped: 0 });
+  });
+});
+
+describe('totals', () => {
+  const records = [
+    record('b', 'hook'),
+    record('a', 'hook'),
+    record('a', 'bl', '2026-12-01T00:00:00.000Z'),
+    record('a', 'hook', '2026-11-30T23:59:59.999Z'),
+  ];
+
+  test('adds up the runs, the stages that ran and were reused, and their seconds, for each repo and entry point', () => {
+    assert.deepEqual(totals(records), [
+      { repo: 'a', entry_point: 'bl', runs: 1, stages_ran: 2, seconds_ran: 6.5, stages_reused: 1, seconds_saved: 30.2 },
+      { repo: 'a', entry_point: 'hook', runs: 2, stages_ran: 4, seconds_ran: 13, stages_reused: 2, seconds_saved: 60.4 },
+      { repo: 'b', entry_point: 'hook', runs: 1, stages_ran: 2, seconds_ran: 6.5, stages_reused: 1, seconds_saved: 30.2 },
+    ]);
+  });
+
+  test('with since, counts only the runs that finished at or after it', () => {
+    const rows = totals(records, { since: new Date('2026-12-01T00:00:00.000Z') });
+    assert.deepEqual(
+      rows.map((row) => `${row.repo}:${row.entry_point}:${row.runs}`),
+      ['a:bl:1', 'a:hook:1', 'b:hook:1'],
+    );
+  });
+
+  test('of no record is no row', () => {
+    assert.deepEqual(totals([]), []);
+  });
+});
+
+describe('formatTotals', () => {
+  test('prints a header and one aligned line for each row', () => {
+    const rows = totals([record('app', 'hook'), record('bl', 'command')]);
+    assert.deepEqual(formatTotals(rows), [
+      'repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved',
+      'app   hook            1           2          6.5              1           30.2',
+      'bl    command         1           2          6.5              1           30.2',
+    ]);
+  });
+
+  test('prints nothing for no row', () => {
+    assert.deepEqual(formatTotals([]), []);
+  });
+});

@@ -2539,12 +2539,16 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   interrupted_gate "trap 'exit 0' TERM; printf 'step-%s\\n' started; sleep 30 & wait"
 
   # A signal during the coverage stage starts no further stage, no further
-  # diff-cover run, and writes no gate.json. diff-cover runs synchronously, so
-  # ci handles the signal only after it. The diff-cover on PATH signals ci and
-  # then $3: it finishes its run, or the signal ends it too (Ctrl-C).
+  # diff-cover run, and writes no gate.json and no run record. diff-cover runs
+  # synchronously, so ci handles the signal only after it. The diff-cover on
+  # PATH signals ci and then $3: it finishes its run, or the signal ends it too
+  # (Ctrl-C).
   v2_repo signal gate-v2-full
   edit_config signal 'c.stages.lint.commands = ["true"]'
-  mkdir -p "$STAGES_DIR/signal-bin"
+  mkdir -p "$STAGES_DIR/signal-bin" "$STAGES_DIR/signal-deployment"
+  printf '{ "releaseAge": "7 days" }\n' >"$STAGES_DIR/signal-deployment/policy.json"
+  printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "cache", "keep_days": 30, "run_log": "runs" } }\n' \
+    >"$STAGES_DIR/signal-deployment/config.json"
   signal_during_coverage() {
     printf '#!/bin/sh\necho run >>"%s"\nkill -%s "$PPID"\n%s\n' "$STAGES_DIR/signal-runs" "$1" "$3" \
       >|"$STAGES_DIR/signal-bin/diff-cover"
@@ -2553,9 +2557,12 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     covered 100 100
     (
       PATH="$STAGES_DIR/signal-bin:$PATH"
+      CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/signal-deployment/config.json"
+      export CI_CD_DEPLOYMENT_CONFIG
       v2_gate signal --mode full
       assert_code "$2" "a gate signalled during the coverage stage ($1, then $3)"
       test ! -e "$RESULT" || fail "a signalled gate must write no gate.json: $(cat "$STAGES_DIR/signal.out")"
+      test ! -e "$STAGES_DIR/signal-deployment/runs" || fail "a signalled gate must append no run record"
     ) || exit 1
     test "$(wc -l <"$STAGES_DIR/signal-runs")" -eq 1 ||
       fail "a signalled gate started another diff-cover run: $(cat "$STAGES_DIR/signal.out")"
@@ -2947,10 +2954,10 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     STORE="$CACHE_DIR/store/results"
     mkdir -p "$CACHE_DIR"
     printf '{ "releaseAge": "7 days" }\n' >"$CACHE_DIR/policy.json"
-    # Writes the deployment config $1 with the cache location $2.
+    # Writes the deployment config $1 with the cache location $2 and the run log $3 (default runs).
     cache_config() {
-      printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "%s", "keep_days": 30, "run_log": "runs" } }\n' \
-        "$2" >|"$CACHE_DIR/$1"
+      printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "%s", "keep_days": 30, "run_log": "%s" } }\n' \
+        "$2" "${3:-runs}" >|"$CACHE_DIR/$1"
     }
     cache_config config.json store
     CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/config.json"
@@ -3387,6 +3394,159 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       fi
       assert_contains "$STAGES_DIR/forced-bad.out" "CI_CD_FORCE must be 1, or unset or empty; got 'yes'."
     done
+
+    # The run log: with a deployment config, each gate and check appends one
+    # record to <run_log>/<project name>.jsonl, for a pass and for a fail.
+    rm -rf "$CACHE_DIR/runs"
+    RUN_LOG="$CACHE_DIR/runs/gate-v2-full.jsonl"
+    log_lines() {
+      if test -e "$RUN_LOG"; then wc -l <"$RUN_LOG" | tr -d ' '; else echo 0; fi
+    }
+    # The last record of the run log has the values of gate.json $1, and its schema accepts it.
+    assert_last_record() {
+      node --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        const { validateRunRecord } = await import(process.argv[1]);
+        const record = JSON.parse(readFileSync(process.argv[2], "utf8").trimEnd().split("\n").at(-1));
+        const gate = JSON.parse(readFileSync(process.argv[3], "utf8"));
+        const errors = await validateRunRecord(record);
+        const want = {
+          schema: "ci-cd-run/v1", finished: gate.finished, repo: "gate-v2-full", entry_point: gate.entry_point,
+          mode: gate.mode, commit: gate.commit, tree: gate.cache.tree, environment: gate.cache.environment,
+          verdict: gate.verdict, cache: { status: gate.cache.status, reason: gate.cache.reason },
+          stages: gate.stages.map(({ name, status, cache, seconds, saved_seconds }) => ({ name, status, cache, seconds, saved_seconds })),
+        };
+        if (errors.length > 0 || JSON.stringify(record) !== JSON.stringify(want)) {
+          console.error([...errors, JSON.stringify(record), JSON.stringify(want)].join("\n"));
+          process.exit(1);
+        }
+      ' "$ROOT/lib/schemas.mjs" "$RUN_LOG" "$1" || fail "the last record of $RUN_LOG must have the values of $1"
+    }
+    v2_gate forced
+    assert_code 0 "a gate that appends to the run log"
+    test "$(log_lines)" -eq 1 || fail "a gate that passes must append one record: $(log_lines)"
+    assert_last_record "$RESULT"
+    assert_json "$RESULT" "r.stages.some((s) => s.cache === 'reused')"
+    touch "$LINT_MARKER"
+    v2_gate forced --force
+    assert_code 1 "a gate that fails and appends to the run log"
+    test "$(log_lines)" -eq 2 || fail "a gate that fails must append one record: $(log_lines)"
+    assert_last_record "$RESULT"
+    rm -f "$LINT_MARKER"
+    env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" check HEAD --working-directory "$STAGES_DIR/forced" \
+      >|"$STAGES_DIR/forced-check.out" 2>&1 || fail "the check must pass: $(cat "$STAGES_DIR/forced-check.out")"
+    test "$(log_lines)" -eq 3 || fail "a check must append one record: $(log_lines)"
+    assert_last_record "$STAGES_DIR/forced/.git/ci-cd/gate/$HEAD/gate.json"
+    env CI_CD_ENTRY_POINT=bl "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/forced" >/dev/null 2>&1 ||
+      fail "the gate with CI_CD_ENTRY_POINT=bl must pass"
+    test "$(log_lines)" -eq 4 || fail "the gate with CI_CD_ENTRY_POINT=bl must append one record: $(log_lines)"
+    # Without a deployment config, a run appends nothing.
+    (
+      unset CI_CD_DEPLOYMENT_CONFIG
+      v2_gate forced
+      assert_code 0 "a gate without a deployment config"
+      test "$(log_lines)" -eq 4 || fail "a gate without a deployment config must append nothing"
+    ) || exit 1
+
+    # A run log that cannot be written: the verdict does not change, one
+    # warning names the path and the error, and cache.status is failed. root
+    # ignores `chmod a-w`.
+    if test "$(id -u)" -ne 0; then
+      mkdir -p "$CACHE_DIR/runs-read-only"
+      chmod 555 "$CACHE_DIR/runs-read-only"
+      cache_config runs-read-only.json store runs-read-only
+      (
+        CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/runs-read-only.json"
+        for verdict in pass fail; do
+          if test "$verdict" = fail; then touch "$LINT_MARKER"; fi
+          v2_gate forced --force
+          rm -f "$LINT_MARKER"
+          if test "$verdict" = pass; then assert_code 0 "a gate with a read-only run log"; else assert_code 1 "a failing gate with a read-only run log"; fi
+          assert_gate_schema "$RESULT"
+          assert_json "$RESULT" "r.verdict === '$verdict' && r.cache.status === 'failed' && r.cache.reason.includes('EACCES')"
+          test "$(grep -c 'ci-cd: warning: the result cache failed' "$STAGES_DIR/forced.out")" -eq 1 ||
+            fail "a read-only run log must print one warning: $(cat "$STAGES_DIR/forced.out")"
+          grep -qE "^ci-cd: warning: the result cache failed, and the gate goes on without it: $CACHE_DIR/runs-read-only/gate-v2-full[.]jsonl: EACCES" \
+            "$STAGES_DIR/forced.out" || fail "the warning must name the run log and the error: $(cat "$STAGES_DIR/forced.out")"
+        done
+      ) || exit 1
+      chmod 755 "$CACHE_DIR/runs-read-only"
+      test ! -e "$CACHE_DIR/runs-read-only/gate-v2-full.jsonl" || fail "a read-only run log must stay empty"
+    fi
+
+    # ci stats: one row for each repo and entry point. A line that is not a
+    # record is skipped and counted.
+    printf '{ not json\n' >>"$RUN_LOG"
+    stats() {
+      set +e
+      "$ROOT/bin/ci" stats "$@" >|"$STAGES_DIR/stats.out" 2>|"$STAGES_DIR/stats.err"
+      STATS_CODE=$?
+      set -e
+    }
+    stats
+    test "$STATS_CODE" -eq 0 || fail "ci stats must pass: $(cat "$STAGES_DIR/stats.err")"
+    assert_contains "$STAGES_DIR/stats.err" "ci-cd: stats: skipped 1 line(s) of $CACHE_DIR/runs that are not run records"
+    test "$(head -n 1 "$STAGES_DIR/stats.out")" = \
+      'repo          entry point  runs  stages ran  seconds ran  stages reused  seconds saved' ||
+      fail "ci stats must print its header: $(cat "$STAGES_DIR/stats.out")"
+    test "$(wc -l <"$STAGES_DIR/stats.out")" -eq 3 || fail "ci stats must print two rows: $(cat "$STAGES_DIR/stats.out")"
+    grep -qE '^gate-v2-full  bl +1 ' "$STAGES_DIR/stats.out" || fail "ci stats must print the bl row: $(cat "$STAGES_DIR/stats.out")"
+    grep -qE '^gate-v2-full  command +3 ' "$STAGES_DIR/stats.out" ||
+      fail "ci stats must print the command row: $(cat "$STAGES_DIR/stats.out")"
+    stats --json
+    test "$STATS_CODE" -eq 0 || fail "ci stats --json must pass: $(cat "$STAGES_DIR/stats.err")"
+    # The JSON rows hold the totals of the records in the run log.
+    node -e '
+      const fs = require("node:fs");
+      const [log, out] = process.argv.slice(1);
+      const records = fs.readFileSync(log, "utf8").split("\n").flatMap((line) => {
+        try { return [JSON.parse(line)]; } catch { return []; }
+      });
+      const rows = JSON.parse(fs.readFileSync(out, "utf8"));
+      const sum = (list, value) => Math.round(list.reduce((total, item) => total + value(item), 0) * 10) / 10;
+      for (const entryPoint of ["bl", "command"]) {
+        const mine = records.filter((r) => r.entry_point === entryPoint);
+        const stages = mine.flatMap((r) => r.stages);
+        const ran = stages.filter((s) => s.seconds !== null);
+        const reused = stages.filter((s) => s.cache === "reused");
+        const want = {
+          repo: "gate-v2-full", entry_point: entryPoint, runs: mine.length,
+          stages_ran: ran.length, seconds_ran: sum(ran, (s) => s.seconds),
+          stages_reused: reused.length, seconds_saved: sum(reused, (s) => s.saved_seconds),
+        };
+        const row = rows.find((r) => r.entry_point === entryPoint);
+        if (JSON.stringify(row) !== JSON.stringify(want) || rows.length !== 2 || want.stages_reused === 0) {
+          console.error(JSON.stringify(rows), JSON.stringify(want));
+          process.exit(1);
+        }
+      }
+    ' "$RUN_LOG" "$STAGES_DIR/stats.out" || fail "ci stats --json must total the run log: $(cat "$STAGES_DIR/stats.out")"
+    # --since counts only the runs that finished on or after the date.
+    stats --json --since 2000-01-01
+    assert_json "$STAGES_DIR/stats.out" "r.length === 2"
+    stats --json --since "$(date -u -d tomorrow +%F)"
+    assert_json "$STAGES_DIR/stats.out" "r.length === 0"
+    stats --since 2026-02-30
+    test "$STATS_CODE" -ne 0 || fail "ci stats must refuse a date that does not exist"
+    assert_contains "$STAGES_DIR/stats.err" "--since must be a date YYYY-MM-DD; got '2026-02-30'."
+    # With no run log, no row and exit 0.
+    cache_config no-runs.json store no-runs
+    (
+      CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/no-runs.json"
+      stats
+      test "$STATS_CODE" -eq 0 || fail "ci stats with no run log must pass: $(cat "$STAGES_DIR/stats.err")"
+      test ! -s "$STAGES_DIR/stats.out" || fail "ci stats with no run log must print no row: $(cat "$STAGES_DIR/stats.out")"
+      stats --json
+      assert_json "$STAGES_DIR/stats.out" "r.length === 0"
+    ) || exit 1
+    # Without a deployment config, stats fails and names the variable.
+    (
+      unset CI_CD_DEPLOYMENT_CONFIG
+      stats
+      test "$STATS_CODE" -ne 0 || fail "ci stats without a deployment config must fail"
+      assert_contains "$STAGES_DIR/stats.err" \
+        'stats reads the run log that the deployment config names: set CI_CD_DEPLOYMENT_CONFIG.'
+    ) || exit 1
   ) || exit 1
 ) || exit 1
 

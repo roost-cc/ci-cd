@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-run.schema.json",
+  "title": "ci-cd-run/v1: the record of one version 2 gate run, one line of the run log <run_log>/<project>.jsonl. bin/ci gate and bin/ci check append it when a deployment config is set; bin/ci stats reads it.",
+  "description": "a record holds schema, finished, repo, entry_point, mode, commit, tree, environment, verdict, cache and stages",
+  "type": "object",
+  "required": [
+    "schema",
+    "finished",
+    "repo",
+    "entry_point",
+    "mode",
+    "commit",
+    "tree",
+    "environment",
+    "verdict",
+    "cache",
+    "stages"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "ci-cd-run/v1" },
+    "finished": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/time" },
+    "repo": {
+      "title": "The project.name of the repo's .ci-cd.json.",
+      "type": "string",
+      "minLength": 1
+    },
+    "entry_point": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/entry_point" },
+    "mode": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/mode" },
+    "commit": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/commit" },
+    "tree": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/cache/properties/tree" },
+    "environment": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/cache/properties/environment" },
+    "verdict": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/verdict" },
+    "cache": {
+      "description": "cache holds status and reason",
+      "type": "object",
+      "required": ["status", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/cache/properties/status" },
+        "reason": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/cache/properties/reason" }
+      }
+    },
+    "stages": {
+      "title": "The stages of the mode, in the order they run.",
+      "type": "array",
+      "items": {
+        "description": "a stage holds name, status, cache, seconds and saved_seconds",
+        "type": "object",
+        "required": ["name", "status", "cache", "seconds", "saved_seconds"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage-name" },
+          "status": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/status" },
+          "cache": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/cache" },
+          "seconds": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/seconds" },
+          "saved_seconds": {
+            "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/saved_seconds"
+          }
+        }
+      }
+    }
+  }
+}
