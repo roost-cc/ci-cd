@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # node-test.sh <name> <file or glob>... — the one runner of ci-cd's node:test
-# tiers (F-218 Design §2). It runs `node --test` on the files with coverage on.
+# tiers. It runs `node --test` on the files with coverage on.
 # The spec report goes to stdout, the JUnit report to reports/<name>.xml and
 # the LCOV report to reports/<name>.lcov.
 #

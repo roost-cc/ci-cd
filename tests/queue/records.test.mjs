@@ -17,7 +17,7 @@ import {
 import { JOB_ID, validateQueueRecord, validateQueueRequest } from '../../lib/schemas.mjs';
 import { createRemotes } from './helpers.mjs';
 
-// Design §3's example record, with values for its placeholders.
+// The example record of README "The record", with values for its placeholders.
 const EXAMPLE = JSON.parse(await readFile(new URL('./fixtures/record.json', import.meta.url), 'utf8'));
 
 let setup;
@@ -26,7 +26,7 @@ before(async () => {
 });
 after(() => setup.cleanup());
 
-test("Design §3's example record matches the record schema", async () => {
+test('fixtures/record.json, the example record of the README, matches the record schema', async () => {
   assert.deepEqual(await validateQueueRecord(EXAMPLE), []);
 });
 

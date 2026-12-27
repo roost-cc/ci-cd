@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 
 import { GATE_RESULT, artifactsReportsDir } from '../../lib/stages.mjs';
 
-// Design §3's example record holds a passing gate.json.
+// fixtures/record.json, the example record of README "The record" with values
+// for its placeholders, holds a passing gate.json.
 const PASSING_GATE = JSON.parse(await readFile(new URL('./fixtures/record.json', import.meta.url), 'utf8')).repos[0]
   .gate;
 

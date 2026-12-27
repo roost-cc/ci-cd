@@ -226,7 +226,7 @@ printf 'test: validate checks a version 2 file against its schema\n'
   }
   refuses stage-neither-commands-nor-skip 'stages.lint.commands: is required'
   refuses stage-skip-and-commands 'stages.typecheck.commands: is not allowed here'
-  # A stage that runs commands runs at least one, and takes only the fields of Design §1.
+  # A stage that runs commands runs at least one, and takes only the fields of the schema's `stage-fields`.
   refuses stage-empty-commands 'stages.lint.commands: must NOT have fewer than 1 items'
   refuses stage-empty-helpers 'stages.lint.helpers: must NOT have fewer than 1 properties'
   refuses stage-empty-helper-list 'stages.lint.helpers.node: must NOT have fewer than 1 items'
@@ -945,7 +945,7 @@ printf 'test: gate reads .ci-cd.json promotion\n'
   PROMO_DIR="$TMP_ROOT/promotion"
   mkdir -p "$PROMO_DIR"
   gate='--target local --platform linux/amd64'
-  warning='ci-cd: .ci-cd.json sets no "promotion"; the full gate runs in the hook (E70 R11)'
+  warning='ci-cd: .ci-cd.json sets no "promotion"; the full gate runs in the hook'
 
   printf '{ "version": 1, "project": { "name": "bad-promotion" }, "promotion": "x", "actions": {} }\n' \
     >"$PROMO_DIR/bad.json"
@@ -957,7 +957,8 @@ printf 'test: gate reads .ci-cd.json promotion\n'
   run_ci gate-promotion-pre-push validate $gate
 
   run_ci gate-test-only gate $gate >"$PROMO_DIR/absent.out"
-  assert_contains "$PROMO_DIR/absent.out" "$warning"
+  grep -qxF -- "$warning" "$PROMO_DIR/absent.out" ||
+    fail "the warning line is missing: $(cat "$PROMO_DIR/absent.out")"
   assert_contains "$PROMO_DIR/absent.out" "gate-ran-test"
   # The key absent on a push to main is still today's gate.
   env PRE_COMMIT_REMOTE_BRANCH=refs/heads/main PRE_COMMIT_TO_REF=0123456789abcdef0123456789abcdef01234567 \
@@ -1012,7 +1013,7 @@ printf 'test: gate reads .ci-cd.json promotion\n'
   assert_contains "$PROMO_DIR/main.out" "ci-cd: gate wrote no record: "
   push_main "$head"
   assert_refused "$head" "no readable check record for $head" "$head"
-  # The refusal is recorded (decision A), and its error names `ci check`.
+  # The refusal is recorded, and its error names `ci check`.
   assert_json "$RECORD" "r.by === 'gate' && r.verdict === 'fail' && r.commit === '$head' && r.steps.length === 0"
   assert_json "$RECORD" "r.exit_code === 1 && r.vulns === null && r.error.startsWith('push to main refused: no readable check record for $head') && r.error.includes('run \`ci check $head\`, then push again')"
 
@@ -2316,7 +2317,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "r.coverage.changed_lines === 100 && r.coverage.total === 100"
 
   # Coverage fails when the total counts no line, whatever the floor, and when
-  # one stage's report counts no line while the other's does (E70 R8).
+  # one stage's report counts no line while the other's does.
   counts_no_line() {
     covered 100 100
     printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/$1.json"
@@ -2489,7 +2490,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_code 0 "a fast check over its budget"
     assert_gate_schema "$RESULT"
     assert_json "$RESULT" "r.over_budget === true && r.verdict === 'pass'"
-    grep -qE '^ci-cd: fast check took [0-9]+\.[0-9] s, over the 1 s budget \(D4\)$' "$STAGES_DIR/fast.out" ||
+    grep -qE '^ci-cd: fast check took [0-9]+\.[0-9] s, over the 1 s budget$' "$STAGES_DIR/fast.out" ||
       fail "the over-budget line is missing: $(cat "$STAGES_DIR/fast.out")"
   ) || exit 1
 
