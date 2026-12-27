@@ -13,6 +13,9 @@ export GIT_CEILING_DIRECTORIES
 # gate that runs this suite as a stage sets CI_ARTIFACTS_DIR: the suite's gates
 # must not write their reports there.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF PRE_COMMIT_FROM_REF CI_ARTIFACTS_DIR
+# The operator's shell may name a real deployment config. The suite's gates use
+# none, and the cases that need one write their own.
+unset CI_CD_DEPLOYMENT_CONFIG
 
 TMP_ROOT=${TMPDIR:-/tmp}/ci-cd-tests.$$
 ARTIFACTS_DIR="$TMP_ROOT/artifacts"
@@ -1793,8 +1796,6 @@ aged go-young --ages
 assert_state go-young young
 
 printf 'test: the deployment config\n'
-# The operator's shell may set the real deployment config; this case needs none.
-unset CI_CD_DEPLOYMENT_CONFIG
 base_repo no-config "$WITH_FIX"
 COMPARE_PATH=$FIX_PATH compare no-config --ages
 test "$COMPARE_CODE" -eq 1 || fail "--ages without a deployment config must fail"
