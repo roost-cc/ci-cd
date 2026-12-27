@@ -632,7 +632,7 @@ that colours its output only for a terminal then prints no colour.
 `check <commit>` runs the same steps as `gate` on exactly one commit. See
 [Checking One Commit](#checking-one-commit).
 
-`gate --force` and `check --force` read no stored result: every stage runs,
+`gate --force` and `check --force` read no stored pass: every stage runs,
 and the run stores each pass again. `CI_CD_FORCE=1` in the environment does
 the same for an entry point that passes no option, such as a git hook; any
 other value of `CI_CD_FORCE`, except empty, is an error. A stage that fails
