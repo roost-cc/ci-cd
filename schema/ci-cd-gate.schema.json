@@ -78,11 +78,16 @@
       "required": ["stage", "key", "environment", "finished"],
       "additionalProperties": false,
       "properties": {
-        "stage": { "enum": ["lint", "typecheck", "unit", "integration", "e2e"] },
-        "key": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "environment": { "title": "The host name of the machine that stored the pass.", "type": "string", "minLength": 1 },
+        "stage": { "$ref": "#/$defs/stage-name" },
+        "key": { "$ref": "#/$defs/cache-key" },
+        "environment": { "$ref": "#/$defs/from/properties/environment" },
         "finished": { "$ref": "#/$defs/time" }
       }
+    },
+    "cache-key": {
+      "title": "The key of a stored pass: the SHA-256, as hex, of the key's parts; the name of the entry's directory.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     },
     "sha": {
       "title": "A commit or tree name: 40 lower-case hex digits.",

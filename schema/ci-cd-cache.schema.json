@@ -22,11 +22,7 @@
   "additionalProperties": false,
   "properties": {
     "schema": { "const": "ci-cd-cache/v1" },
-    "key": {
-      "title": "The SHA-256, as hex, of the key's parts; the name of the entry's directory.",
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
+    "key": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/cache-key" },
     "tree": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" },
     "stage": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage-name" },
     "mode": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/mode" },
