@@ -258,6 +258,33 @@ describe('an entry', () => {
     assert.equal(await cache.lookup(key), null);
     assert.equal(failures.length, 1);
   });
+
+  // Each field that a reused stage reads, missing or of the wrong shape.
+  const broken = [
+    ['no flakes', (entry) => delete entry.flakes],
+    ['a flake with no id', (entry) => (entry.flakes = [{ stage: 'unit' }])],
+    ['no quarantined', (entry) => delete entry.quarantined],
+    ['a quarantined test with no bug', (entry) => (entry.quarantined = [{ stage: 'unit', id: 'a' }])],
+    ['no result seconds', (entry) => delete entry.result.seconds],
+    ['a commit that is no commit id', (entry) => (entry.commit = 'main')],
+    ['an environment that is no string', (entry) => (entry.environment = 7)],
+    ['a finished that is no time', (entry) => (entry.finished = 'yesterday')],
+    ['another schema', (entry) => (entry.schema = 'ci-cd-cache/v2')],
+  ];
+  for (const [name, change] of broken) {
+    test(`an entry with ${name} is reported and finds nothing`, async (t) => {
+      const { cache, location, failures } = newCache(t);
+      const { pass: stored, reports } = pass(t, repo(t));
+      const key = await cache.store(stored, reports);
+      const entryJson = join(location, 'results', key, 'entry.json');
+      const entry = JSON.parse(readFileSync(entryJson, 'utf8'));
+      change(entry);
+      writeFileSync(entryJson, JSON.stringify(entry));
+      assert.equal(await cache.lookup(key), null);
+      assert.equal(failures.length, 1);
+      assert.match(failures[0].error.message, new RegExp(`^not a ${CACHE_SCHEMA} entry of key ${key}: `));
+    });
+  }
 });
 
 describe('a store', () => {

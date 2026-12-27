@@ -3085,6 +3085,29 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       'setup:null lint:reused typecheck:reused unit:ran integration:reused e2e:null coverage:null vulns:null'"
     test "$(entries unit "$CHECKED_TREE")" -eq 1 || fail "the unit stage that ran must be stored"
 
+    # An entry that its schema refuses counts as no entry: the stage runs, and
+    # the gate passes with one warning and a valid gate.json.
+    node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const [dir, tree] = process.argv.slice(1);
+      for (const name of fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name))) {
+        const file = path.join(dir, name, "entry.json");
+        const entry = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (entry.stage !== "lint" || entry.tree !== tree) continue;
+        delete entry.flakes;
+        fs.writeFileSync(file, JSON.stringify(entry));
+      }
+    ' "$STORE" "$CHECKED_TREE"
+    v2_gate cached
+    assert_code 0 "a gate with a malformed lint entry"
+    assert_gate_schema "$RESULT"
+    test "$(started "$STAGES_DIR/cached.out")" = 'setup lint coverage vulns ' ||
+      fail "a malformed entry must count as none: $(cat "$STAGES_DIR/cached.out")"
+    test "$(grep -c 'ci-cd: warning: the result cache failed' "$STAGES_DIR/cached.out")" -eq 1 ||
+      fail "a malformed entry must print one warning: $(cat "$STAGES_DIR/cached.out")"
+    assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.includes('flakes: is required')"
+
     # A stage that fails is not stored: the next gate of the tree runs it again.
     edit_config cached 'c.stages.lint.commands.push("exit 3")'
     git_commit "$STAGES_DIR/cached" lint-fails

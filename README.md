@@ -311,18 +311,20 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   it stores nothing for that stage.
 - **No config.** Without `CI_CD_DEPLOYMENT_CONFIG`, every stage runs, and the
   run prints one line that says that no cache is configured.
-- **A cache that fails** never changes the verdict. A read that fails counts as
-  no entry, and the stage runs; a write that fails stores nothing. The run
-  prints one warning with the path and the error, once, and `gate.json` has
-  `cache.status: "failed"`.
+- **A cache that fails** never changes the verdict. A read that fails, or an
+  `entry.json` that its schema refuses, counts as no entry, and the stage runs;
+  a write that fails stores nothing. The run prints one warning with the path
+  and the error, once, and `gate.json` has `cache.status: "failed"`.
 - **Removal.** A run that stored an entry removes each entry that no run used
   for `cache.keep_days` days, and each unfinished write older than one day.
   A run that reuses an entry marks it as used.
 
 An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
 stage, the key's parts, the commit and host name of the run that stored it
-and its result, and `reports/`. A coverage report must name the repo's files
-by a path relative to the repo, so that another checkout can use it.
+and its result, and `reports/`. The schema of `entry.json` is
+[`schema/ci-cd-cache.schema.json`](schema/ci-cd-cache.schema.json). A
+coverage report must name the repo's files by a path relative to the repo, so
+that another checkout can use it.
 
 ### The coverage stage
 
