@@ -276,6 +276,24 @@ describe('a store', () => {
     assert.deepEqual(readdirSync(join(location, 'results')), []);
   });
 
+  for (const [name, missing] of [
+    ['left out', {}],
+    ['undefined', { target: undefined, platform: undefined }],
+  ]) {
+    test(`with target and platform ${name} writes them as null, the values of its key`, async (t) => {
+      const dir = repo(t);
+      const { cache, failures } = newCache(t);
+      const { pass: full, reports } = pass(t, dir);
+      const { target, platform, ...rest } = full;
+      const key = await cache.store({ ...rest, ...missing }, reports);
+      assert.equal(key, cacheKey({ tree: rest.tree, stage: rest.stage, mode: rest.mode, target: null, platform: null }));
+      const entry = await cache.lookup(key);
+      assert.equal(entry.target, null);
+      assert.equal(entry.platform, null);
+      assert.deepEqual(failures, []);
+    });
+  }
+
   test("a store replaces a directory under the key's name that has no entry.json", async (t) => {
     const dir = repo(t);
     const { cache, location, failures } = newCache(t);
