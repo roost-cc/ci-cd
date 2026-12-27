@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import { appendRecord, formatTotals, readRunLog, runRecord, totals } from '../lib/run-log.mjs';
+import { RunnerError } from '../lib/runner-error.mjs';
 import { validateRunRecord } from '../lib/schemas.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -173,6 +174,17 @@ describe('readRunLog', () => {
       records.map((item) => `${item.repo}:${item.entry_point}`),
       ['a:hook', 'a:bl', 'b:hook'],
     );
+  });
+
+  test('fails with a message that names the path when the log or one of its files cannot be read', async (t) => {
+    // A RunnerError: bin/ci prints it as one `ci-cd:` line, with no stack trace.
+    const failsWith = (start) => (error) => error instanceof RunnerError && error.message.startsWith(start);
+    const notDir = join(tempDir(t), 'file');
+    writeFileSync(notDir, '');
+    await assert.rejects(readRunLog(notDir), failsWith(`stats: cannot read the run log ${notDir}: ENOTDIR`));
+    const dir = tempDir(t);
+    mkdirSync(join(dir, 'x.jsonl'));
+    await assert.rejects(readRunLog(dir), failsWith(`stats: cannot read the run log ${join(dir, 'x.jsonl')}: EISDIR`));
   });
 
   test('has no record and skips none when the directory is missing', async (t) => {

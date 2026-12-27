@@ -3539,6 +3539,16 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       stats --json
       assert_json "$STAGES_DIR/stats.out" "r.length === 0"
     ) || exit 1
+    # A run log that is a file, not a directory: one ci-cd line that names it, no stack trace.
+    printf '' >|"$CACHE_DIR/runs-file"
+    cache_config runs-file.json store runs-file
+    (
+      CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/runs-file.json"
+      stats
+      test "$STATS_CODE" -ne 0 || fail "ci stats must fail when the run log is not a directory"
+      assert_contains "$STAGES_DIR/stats.err" "ci-cd: stats: cannot read the run log $CACHE_DIR/runs-file: ENOTDIR"
+      test "$(wc -l <"$STAGES_DIR/stats.err")" -eq 1 || fail "ci stats must print one error line: $(cat "$STAGES_DIR/stats.err")"
+    ) || exit 1
     # Without a deployment config, stats fails and names the variable.
     (
       unset CI_CD_DEPLOYMENT_CONFIG
