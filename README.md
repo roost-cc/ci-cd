@@ -443,9 +443,13 @@ it, and each process of the unit, a child process too, writes one JSON file
 there. The run makes the list of inputs itself: from each file it takes each
 `result[].url` that is a `file:` URL, the scripts that the process loaded, and
 then it keeps the paths that git tracks, as for an inputs file. A URL such as
-`node:fs` names no file. The run then removes the directory. A directory that
-is missing or empty, or a file in it that is not V8 coverage, gives no valid
-inputs. A command for one `node --test` file that writes both reports:
+`node:fs` names no file. A directory that is missing or empty, or a file in it
+that is not V8 coverage, gives no valid inputs. The run reads the directory,
+and then removes it, only when it stores the unit's pass (step 3 "Store"
+below). In every other case the directory stays in the unit's directory in the
+run's reports: with no cache, for a unit that failed or that is in
+`whole_tree`, for the first run of a unit that ran again (`<hash>.first`),
+after a failed `setup`, and when the checkout changed during the run. A command for one `node --test` file that writes both reports:
 
 ```sh
 NODE_V8_COVERAGE="$CI_CD_UNIT_DIR/v8" node --test --experimental-test-coverage \
@@ -493,11 +497,13 @@ each list of inputs that a unit's runs produced, as the file
    a `setup` that no other stage needed is skipped with the reason
    `no stored stage had to run: <stage> failed before its first unit, and each other one was reused or skipped`.
 3. **Store.** After the units ran, the run stores the pass of each unit that
-   ran and passed, with its two reports: it reads the unit's inputs file,
-   writes the list if it is new, and stores the pass under the key. Its
-   `entry.json` holds `unit`, the unit's name. As for a stage, nothing is
-   stored after a failed `setup`, and nothing when the checkout changed during
-   the run; the run prints one line that says why.
+   ran and passed, with its two reports: it reads the unit's inputs, from its
+   inputs file or from its V8 coverage directory, which it then removes (a
+   removal that fails is a failure of the cache), writes the list if it is
+   new, and stores the pass under the key. Its `entry.json` holds `unit`, the
+   unit's name. As for a stage, nothing is stored after a failed `setup`, and
+   nothing when the checkout changed during the run; the run prints one line
+   that says why.
 4. **Removal.** A run that stored an entry also removes each list that no run
    used for `cache.keep_days` days, and the directory of a unit that is then
    empty.
