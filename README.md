@@ -301,13 +301,18 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
 - **A reused stage** has the status `pass`. Its reports are copied into the
   run's reports directory, where a run of the stage puts them, and the run
   adds its flakes and quarantined tests to `gate.json`. The run changes no
-  file of the checkout.
+  file of the checkout. Each report must have the content that `entry.json`
+  names: a report that is missing or differs makes the entry count as none.
+  A pass is reused only while the checkout is still clean and at the key's
+  tree: once a stage, `setup` too, changes the checkout, no later stage is
+  reused or stored in that run.
 - **`setup`** is never stored. It runs directly before the first stored stage
   that must run. When every stored stage is reused or skipped, `setup` does
   not run: its status is `skip`, with the reason
   `no stored stage had to run: each one was reused or skipped`. The fast
   mode's own rule (no lockfile changed) is asked first.
-- **`coverage` and `vulns`** are never stored and run in every run.
+- **`coverage` and `vulns`** are never stored. Each one runs in every full-mode
+  run that does not skip it; the fast mode runs neither.
   `coverage` compares with the base, which is outside the tree, and reads the
   coverage reports of this run, restored or new. `vulns` reads the advisory
   database.
@@ -320,9 +325,15 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   it stores nothing for that stage.
 - **No config.** Without `CI_CD_DEPLOYMENT_CONFIG`, every stage runs, and the
   run prints one line that says that no cache is configured.
-- **A cache that fails** never changes the verdict. A read that fails, or an
-  `entry.json` that its schema refuses, counts as no entry, and the stage runs;
-  a write that fails stores nothing. The run prints one warning with the path
+- **A cache that fails** never changes the verdict. A read or a restore that
+  fails counts as no entry, and the stage runs; so does an `entry.json` that
+  its schema refuses or that is no pass of its key: its tree, stage, mode,
+  target or platform gives another key, its stage is never stored, a `lint`
+  or `typecheck` pass did not exit 0, or it lists a test of another stage. A
+  restore writes the reports beside the stage's place and moves them there
+  when all are written, so a restore that fails leaves nothing in the way of
+  the stage. The stage's store replaces an entry that the cache cannot use. A
+  write that fails stores nothing. The run prints one warning with the path
   and the error, once, and `gate.json` has `cache.status: "failed"`.
 - **Removal.** A run that stored an entry removes each entry that no run used
   for `cache.keep_days` days, and each unfinished write older than one day.
@@ -348,8 +359,13 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   `contradicted` does not list the stage.
 
 An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
-stage, the key's parts, the commit and host name of the run that stored it
-and its result, and `reports/`. The schema of `entry.json` is
+stage, the key's parts, the commit and host name of the run that stored it,
+its result and the SHA-256 of each report, and `reports/`. A run writes an
+entry under another name and renames it into place, so a reader sees a whole
+entry or none. A change to an entry in place, a repair or a removal, holds the
+key's lock, the directory `<location>/results/.tmp-lock-<key>`, so two runs
+never change one key at once; when two runs store a key, the first whole entry
+stays. The line of a removed pass names the pass that the removal took. The schema of `entry.json` is
 [`schema/ci-cd-cache.schema.json`](schema/ci-cd-cache.schema.json). A
 coverage report must name the repo's files by a path relative to the repo, so
 that another checkout can use it.
@@ -361,8 +377,10 @@ to the run log, the file `<cache.run_log>/<project name>.jsonl`. The project
 name is `project.name` of `.ci-cd.json`; a character other than a letter, a
 digit, `.`, `_` or `-` becomes `-` in the file name. The file is JSON Lines:
 one JSON object on each line. The run appends its record after the stages,
-for a pass and for a fail, and before it writes `gate.json`. One append of
-one short line needs no lock: the operating system writes it whole.
+for a pass and for a fail, and before it writes `gate.json`. A long record
+takes several writes, so an append holds the lock
+`<cache.run_log>/<project name>.jsonl.lock`, a directory: no other run's
+append comes between the writes of one record.
 
 - Without `CI_CD_DEPLOYMENT_CONFIG`, a run appends nothing.
 - An interrupted run appends nothing, as it writes no `gate.json`.
@@ -721,8 +739,9 @@ The rows are sorted by repo, then by entry point; the seconds are rounded to
 tenths. `--since` counts only the runs that finished on or after the start of
 that day, in UTC, as `finished` is. `--json` prints the rows as a JSON array
 of `{ "repo", "entry_point", "runs", "stages_ran", "seconds_ran",
-"stages_reused", "seconds_saved" }`. A line that is not JSON, or not a record
-by its schema, is skipped, and one line on stderr says how many. With no run
+"stages_reused", "seconds_saved" }`. A line that is not JSON, not a record
+by its schema, or a record whose `finished` is no real time (such as month 19
+or February 31) is skipped, and one line on stderr says how many. With no run
 log, `stats` prints no row (`[]` with `--json`) and exits 0. If the run log or
 one of its files cannot be read, `stats` fails with one line that names the
 path and the error. Without
@@ -1962,7 +1981,9 @@ Each tier is a `package.json` script that runs `node --test` with coverage on,
 through `tests/node-test.sh`. It writes a JUnit report and an LCOV report under
 `reports/`:
 
-- `npm run test:unit` runs the queue tests, `tests/queue/*.test.mjs`, in
+- `npm run test:unit` runs the queue tests, `tests/queue/*.test.mjs`, the
+  tests of the test runners, `tests/runners.test.mjs`, of the result cache,
+  `tests/cache.test.mjs`, and of the run log, `tests/run-log.test.mjs`, in
   process. It writes `reports/unit.xml` and `reports/unit.lcov`.
 - `npm run test:e2e` runs `tests/run.sh`, the suite that drives `bin/ci`
   against the fixture repos, as one `node:test` test (`tests/run.test.mjs`).
@@ -1984,7 +2005,8 @@ The tests use the repo's own files and fakes, and these public tools on `PATH`:
 - `pnpm`, for the fixture that reads `pnpm config get ci`.
 - `pgrep` and `pkill`, for the cases that stop a gate or a check.
 - `yes`, for the case that writes a log of several MB.
-- `mktemp`, `tar` and GNU `stat` (the suite calls `stat -c`).
+- `mktemp`, `tar`, and GNU `stat`, `date` and `touch` (the suite calls
+  `stat -c`, `date -d` and `touch -d`).
 
 The suite fakes every other tool that it calls, such as `osv-scanner`,
 `diff-cover`, `uv`, `gh`, `cosign` and `syft`.

@@ -3270,11 +3270,146 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_not_contains 'running it once more|quarantined test failed' "$STAGES_DIR/retry-cached.out"
     done
 
+    # The removal test's empty entry.json would stop `entries`, which reads every entry.
+    rm -rf "$YOUNG"
+    # The directory of the entry of the stage $1 for the tree $2.
+    entry_dir() {
+      node -e '
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const [dir, stage, tree] = process.argv.slice(1);
+        for (const name of fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name))) {
+          const entry = JSON.parse(fs.readFileSync(path.join(dir, name, "entry.json"), "utf8"));
+          if (entry.stage === stage && entry.tree === tree) console.log(path.join(dir, name));
+        }
+      ' "$STORE" "$1" "$2"
+    }
+
+    # bl's test step stores the passes of a tree, and the pre-push hook of the
+    # same tree reuses every stored stage, e2e too, with its reports: setup
+    # does not run, and coverage gives the same figures.
+    v2_repo handoff gate-v2-full
+    edit_config handoff 'c.targets = { local: {} }; c.platforms = ["linux/amd64"];
+      c.stages.lint.commands = ["echo stage-ran-lint"];
+      c.stages.typecheck = { commands: ["echo stage-ran-typecheck"] };
+      c.stages.e2e = {
+        commands: ["echo stage-ran-e2e", "mkdir -p out && printf \"<testsuites/>\\n\" >out/e2e.xml && printf \"end_of_record\\n\" >out/e2e.lcov"],
+        reports: { junit: "out/e2e.xml", coverage: "out/e2e.lcov" }
+      }'
+    printf 'reports/\nout/\n' >"$STAGES_DIR/handoff/.gitignore"
+    git_commit "$STAGES_DIR/handoff" handoff
+    HANDOFF_HEAD=$(git -C "$STAGES_DIR/handoff" rev-parse HEAD)
+    HANDOFF_TREE=$(git -C "$STAGES_DIR/handoff" rev-parse 'HEAD^{tree}')
+    STORED_LIST='lint typecheck unit integration e2e'
+    covered 90 80
+    export CI_CD_ENTRY_POINT=bl
+    v2_gate handoff --target local --platform linux/amd64
+    unset CI_CD_ENTRY_POINT
+    assert_code 0 "the gate of bl's test step on a cold cache"
+    assert_json "$RESULT" "r.entry_point === 'bl'"
+    test "$(started "$STAGES_DIR/handoff.out")" = 'setup lint typecheck unit integration e2e coverage vulns ' ||
+      fail "the test step must run every stage: $(cat "$STAGES_DIR/handoff.out")"
+    cp "$RESULT" "$STAGES_DIR/handoff-first.json"
+    (
+      export PRE_COMMIT=1 PRE_COMMIT_REMOTE_BRANCH=refs/heads/feature PRE_COMMIT_TO_REF="$HANDOFF_HEAD"
+      covered 90 80
+      v2_gate handoff --target local --platform linux/amd64
+      assert_code 0 "the pre-push hook after the test step"
+      assert_gate_schema "$RESULT"
+      assert_json "$RESULT" "r.entry_point === 'hook' && r.mode === 'full'"
+      assert_reused "$RESULT" "$STAGES_DIR/handoff-first.json" "$HANDOFF_HEAD" "$STORED_LIST"
+      assert_json "$RESULT" "r.stages[0].status === 'skip' && r.stages[0].reason.startsWith('no stored stage had to run')"
+      test "$(started "$STAGES_DIR/handoff.out")" = 'coverage vulns ' ||
+        fail "the hook must run only coverage and vulns: $(cat "$STAGES_DIR/handoff.out")"
+      assert_json "$RESULT" "JSON.stringify(r.coverage) === JSON.stringify(require('$STAGES_DIR/handoff-first.json').coverage)"
+      for file in e2e/junit.xml e2e/coverage.lcov unit/junit.xml integration/coverage.lcov; do
+        assert_file_exists "$(dirname "$RESULT")/$file"
+      done
+    ) || exit 1
+
+    # Another commit with the same tree reuses the passes of the first one.
+    git -C "$STAGES_DIR/handoff" -c user.name=t -c user.email=t@t commit -q --allow-empty -m same-tree
+    v2_gate handoff --target local --platform linux/amd64
+    assert_code 0 "a gate of another commit with the same tree"
+    assert_reused "$RESULT" "$STAGES_DIR/handoff-first.json" "$HANDOFF_HEAD" "$STORED_LIST"
+    git -C "$STAGES_DIR/handoff" reset -q --hard "$HANDOFF_HEAD"
+
+    # A report of an entry that is missing or differs: the stage runs, as with
+    # no entry, coverage passes with the reports of that run, and the stage's
+    # store repairs the entry, so the next gate reuses it.
+    for damage in 'rm "$UNIT_ENTRY/reports/coverage.lcov"' 'printf "not lcov\\n" >"$UNIT_ENTRY/reports/coverage.lcov"' \
+      'rm "$UNIT_ENTRY/reports/junit.xml"' 'rm -r "$UNIT_ENTRY/reports"'; do
+      UNIT_ENTRY=$(entry_dir unit "$HANDOFF_TREE")
+      eval "$damage"
+      covered 90 80
+      v2_gate handoff --target local --platform linux/amd64
+      assert_code 0 "a gate whose unit entry is damaged ($damage)"
+      test "$(started "$STAGES_DIR/handoff.out")" = 'setup unit coverage vulns ' ||
+        fail "a damaged unit entry must count as none ($damage): $(cat "$STAGES_DIR/handoff.out")"
+      test "$(grep -c 'ci-cd: warning: the result cache failed' "$STAGES_DIR/handoff.out")" -eq 1 ||
+        fail "a damaged entry must print one warning: $(cat "$STAGES_DIR/handoff.out")"
+      assert_file_exists "$(dirname "$RESULT")/unit/junit.xml"
+      v2_gate handoff --target local --platform linux/amd64
+      assert_code 0 "the gate after a damaged unit entry was repaired ($damage)"
+      test "$(started "$STAGES_DIR/handoff.out")" = 'coverage vulns ' ||
+        fail "the repaired unit entry must be reused ($damage): $(cat "$STAGES_DIR/handoff.out")"
+      assert_file_exists "$(dirname "$RESULT")/unit/coverage.lcov"
+    done
+
+    # A restore that fails part way leaves the stage able to run. root ignores the mode.
+    if test "$(id -u)" -ne 0; then
+      UNIT_ENTRY=$(entry_dir unit "$HANDOFF_TREE")
+      chmod 000 "$UNIT_ENTRY/reports/coverage.lcov"
+      v2_gate handoff --target local --platform linux/amd64
+      chmod 644 "$UNIT_ENTRY/reports/coverage.lcov"
+      assert_code 0 "a gate whose unit report cannot be read"
+      assert_gate_schema "$RESULT"
+      test "$(started "$STAGES_DIR/handoff.out")" = 'setup unit coverage vulns ' ||
+        fail "an unreadable report must count as no entry: $(cat "$STAGES_DIR/handoff.out")"
+      assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.includes('EACCES')"
+    fi
+
+    # An entry with more flakes than a call takes arguments is reused as any entry.
+    UNIT_ENTRY=$(entry_dir unit "$HANDOFF_TREE")
+    cp "$UNIT_ENTRY/entry.json" "$STAGES_DIR/unit-entry.json"
+    node -e '
+      const fs = require("node:fs");
+      const entry = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      entry.flakes = Array.from({ length: 150000 }, (_, index) => ({ stage: "unit", id: `t${index}` }));
+      entry.quarantined = Array.from({ length: 150000 }, (_, index) => ({ stage: "unit", id: `q${index}`, bug: "B-1" }));
+      fs.writeFileSync(process.argv[1], JSON.stringify(entry));
+    ' "$UNIT_ENTRY/entry.json"
+    v2_gate handoff --target local --platform linux/amd64
+    assert_code 0 "a gate that reuses an entry with 150000 flakes"
+    assert_json "$RESULT" "r.flakes.length === 150000 && r.quarantined.length === 150000 && r.stages[3].cache === 'reused'"
+    cp "$STAGES_DIR/unit-entry.json" "$UNIT_ENTRY/entry.json"
+
+    # A stage that changes the checkout ends the reuse: a later stage with a
+    # stored pass runs, whether the change is to a tracked file, an untracked
+    # file, or HEAD at another tree. lint, which has no entry here, runs the
+    # script $CHANGE_SCRIPT when it exists.
+    CHANGE_SCRIPT="$STAGES_DIR/lint-changes-the-checkout.sh"
+    edit_config handoff "c.stages.lint.commands = ['echo stage-ran-lint', 'test ! -e $CHANGE_SCRIPT || sh $CHANGE_SCRIPT']"
+    git_commit "$STAGES_DIR/handoff" lint-may-change-the-checkout
+    CHANGE_HEAD=$(git -C "$STAGES_DIR/handoff" rev-parse HEAD)
+    v2_gate handoff --target local --platform linux/amd64
+    assert_code 0 "the gate that stores the passes of the tree"
+    for change in 'printf "x\\n" >>app/README.md' 'printf "x\\n" >untracked.txt' \
+      'printf "x\\n" >>app/README.md && git -c user.name=t -c user.email=t@t commit -qam moved'; do
+      entries lint "$(git -C "$STAGES_DIR/handoff" rev-parse 'HEAD^{tree}')" drop >/dev/null
+      printf '%s\n' "$change" >"$CHANGE_SCRIPT"
+      v2_gate handoff --target local --platform linux/amd64
+      assert_code 0 "a gate whose lint changes the checkout ($change)"
+      test "$(started "$STAGES_DIR/handoff.out")" = 'setup lint typecheck unit integration e2e coverage vulns ' ||
+        fail "a stage after a change of the checkout must run ($change): $(cat "$STAGES_DIR/handoff.out")"
+      assert_contains "$STAGES_DIR/handoff.out" 'ci-cd: stage typecheck: not reused: the checkout changed during the run'
+      rm -f "$CHANGE_SCRIPT" "$STAGES_DIR/handoff/untracked.txt"
+      git -C "$STAGES_DIR/handoff" reset -q --hard "$CHANGE_HEAD"
+    done
+
     # A forced run (--force or CI_CD_FORCE=1) reads no entry: it runs setup and
     # every stored stage, and stores their passes. lint and setup pass or fail
     # by a file outside the repo, so one tree can pass and then fail.
-    # The removal test's empty entry.json would stop `entries`, which reads every entry.
-    rm -rf "$YOUNG"
     LINT_MARKER="$STAGES_DIR/forced-lint-fails"
     SETUP_MARKER="$STAGES_DIR/forced-setup-fails"
     # With this file, lint changes a tracked file and fails.

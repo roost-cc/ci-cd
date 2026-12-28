@@ -86,8 +86,17 @@
     },
     "cache-key": {
       "title": "The key of a stored pass: the SHA-256, as hex, of the key's parts; the name of the entry's directory.",
+      "$ref": "#/$defs/sha256"
+    },
+    "sha256": {
+      "title": "A SHA-256 digest: 64 lower-case hex digits.",
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "host": {
+      "title": "A machine's host name.",
+      "type": "string",
+      "minLength": 1
     },
     "sha": {
       "title": "A commit or tree name: 40 lower-case hex digits.",
@@ -136,7 +145,7 @@
         },
         "saved_seconds": {
           "title": "A reused stage: the seconds of the run that stored it. null otherwise.",
-          "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }]
+          "$ref": "#/$defs/stage/properties/seconds"
         },
         "from": {
           "title": "A reused stage: the run that stored it. null otherwise.",
@@ -150,7 +159,7 @@
       "required": ["environment", "commit", "finished"],
       "additionalProperties": false,
       "properties": {
-        "environment": { "title": "The host name of the machine that ran it.", "type": "string", "minLength": 1 },
+        "environment": { "title": "The host name of the machine that ran it.", "$ref": "#/$defs/host" },
         "commit": { "$ref": "#/$defs/sha" },
         "finished": { "$ref": "#/$defs/time" }
       }
@@ -173,7 +182,7 @@
           "title": "The checkout's tree, the key's tree; null when the cache is off.",
           "anyOf": [{ "$ref": "#/$defs/sha" }, { "type": "null" }]
         },
-        "environment": { "title": "The host name of this machine.", "type": "string", "minLength": 1 }
+        "environment": { "title": "The host name of this machine.", "$ref": "#/$defs/host" }
       }
     },
     "flake": {
