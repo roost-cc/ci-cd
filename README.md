@@ -721,7 +721,8 @@ are each one path:
 - `concurrency` is how many units run at the same time, a whole number above
   0.
 - `reports` names the unit's JUnit report and coverage report, as paths inside
-  `CI_CD_UNIT_DIR`.
+  `CI_CD_UNIT_DIR`. `ci validate` refuses an absolute path and a path with a
+  `..` segment, here and in `inputs`.
 - `inputs` says where the unit's command leaves the files that the unit read,
   inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
   `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).

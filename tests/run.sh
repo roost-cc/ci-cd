@@ -303,6 +303,24 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses_units inputs-none 'c.stages.unit.units.inputs = {}' 'stages.unit.units.inputs: must NOT have fewer than 1 properties'
   refuses_units junit-list 'c.stages.unit.reports.junit = ["junit.xml"]' 'stages.unit.reports.junit: must be string'
   refuses_units coverage-list 'c.stages.unit.reports.coverage = ["coverage.lcov"]' 'stages.unit.reports.coverage: must be string'
+  # A unit's report and inputs paths stay inside CI_CD_UNIT_DIR: no absolute path and no .. segment.
+  inside='must be a relative path inside CI_CD_UNIT_DIR, with no .. segment'
+  refuses_units junit-up 'c.stages.unit.reports.junit = "../junit.xml"' "stages.unit.reports.junit: $inside"
+  refuses_units junit-absolute 'c.stages.unit.reports.junit = "/tmp/junit.xml"' "stages.unit.reports.junit: $inside"
+  refuses_units coverage-up 'c.stages.unit.reports.coverage = "out/../../coverage.lcov"' "stages.unit.reports.coverage: $inside"
+  refuses_units coverage-absolute 'c.stages.unit.reports.coverage = "/tmp/coverage.lcov"' "stages.unit.reports.coverage: $inside"
+  refuses_units inputs-file-up 'c.stages.unit.units.inputs.file = ".."' "stages.unit.units.inputs.file: $inside"
+  refuses_units inputs-v8-absolute 'c.stages.unit.units.inputs = { v8_coverage: "/tmp/v8" }' \
+    "stages.unit.units.inputs.v8_coverage: $inside"
+  # A name that only starts with two dots is inside the directory.
+  node -e '
+    const fs = require("node:fs");
+    const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    c.stages.unit.reports.junit = "out/..junit.xml";
+    fs.writeFileSync(process.argv[2], JSON.stringify(c));
+  ' "$ROOT/tests/fixtures/gate-v2-units/.ci-cd.json" "$V2_DIR/units-dots.json"
+  "$ROOT/bin/ci" validate --config "$V2_DIR/units-dots.json" >"$V2_DIR/units-dots.out"
+  assert_contains "$V2_DIR/units-dots.out" "ci-cd: config valid:"
 
   # promotion queue: the queue lands the repo's changes (v1 and v2).
   printf '{ "version": 1, "project": { "name": "queue" }, "promotion": "queue", "actions": {} }\n' >"$V2_DIR/queue-v1.json"

@@ -283,11 +283,18 @@
         "reports": {
           "type": "object",
           "properties": {
-            "junit": { "title": "The unit's JUnit report: one path.", "type": "string" },
-            "coverage": { "title": "The unit's coverage report: one path.", "type": "string" }
+            "junit": { "title": "The unit's JUnit report: one path.", "$ref": "#/$defs/unit-path" },
+            "coverage": { "title": "The unit's coverage report: one path.", "$ref": "#/$defs/unit-path" }
           }
         }
       }
+    },
+    "unit-path": {
+      "title": "A path inside a unit's directory, CI_CD_UNIT_DIR: relative, with no .. segment.",
+      "description": "must be a relative path inside CI_CD_UNIT_DIR, with no .. segment",
+      "type": "string",
+      "minLength": 1,
+      "not": { "type": "string", "pattern": "^/|(^|/)\\.\\.(/|$)" }
     },
     "units": {
       "title": "The units of a test stage: each one runs as a command of its own.",
@@ -316,8 +323,8 @@
           "maxProperties": 1,
           "additionalProperties": false,
           "properties": {
-            "file": { "type": "string", "minLength": 1 },
-            "v8_coverage": { "type": "string", "minLength": 1 }
+            "file": { "$ref": "#/$defs/unit-path" },
+            "v8_coverage": { "$ref": "#/$defs/unit-path" }
           }
         },
         "discovered": {
