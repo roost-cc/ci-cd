@@ -1002,7 +1002,7 @@ and the run stores each pass again. `CI_CD_FORCE=1` in the environment does
 the same for an entry point that passes no option, such as a git hook; any
 other value of `CI_CD_FORCE`, also an empty value, is an error. `check`
 takes its options before or after `<commit>`: `check --force <commit>` and
-`check <commit> --force` are the same. A stage that fails
+`check <commit> --force` are the same. A stage or a unit that fails
 against a stored pass is named, and its entry is removed; see
 [The result cache](#the-result-cache).
 
