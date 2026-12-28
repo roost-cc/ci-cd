@@ -252,8 +252,8 @@ describe("the lists of a unit's inputs", () => {
     const text = readFileSync(join(location, 'units', id, first), 'utf8');
     assert.deepEqual(JSON.parse(text), { schema: 'ci-cd-inputs/v1', files: ['lib/a.js'] });
     assert.equal(first, `${createHash('sha256').update(text).digest('hex')}.json`);
-    // Marked as used, the first list comes first.
-    await cache.useList(id, first);
+    // Written again, the first list is marked as used, and comes first.
+    assert.equal(await cache.writeList(id, ['lib/a.js']), first);
     assert.equal((await cache.lists(id))[0].name, first);
     assert.deepEqual(failures, []);
   });
@@ -277,9 +277,12 @@ describe("the lists of a unit's inputs", () => {
     assert.deepEqual(failures, []);
   });
 
-  test('a mark of a list that another run removed is no failure', async (t) => {
-    const { cache, failures } = newCache(t);
-    await cache.useList(id, `${'0'.repeat(64)}.json`);
+  test('a list that another run removed is written again', async (t) => {
+    const { cache, location, failures } = newCache(t);
+    const name = await cache.writeList(id, ['lib/a.js']);
+    rmSync(join(location, 'units', id), { recursive: true });
+    assert.equal(await cache.writeList(id, ['lib/a.js']), name);
+    assert.deepEqual(await cache.lists(id), [{ name, files: ['lib/a.js'] }]);
     assert.deepEqual(failures, []);
   });
 
@@ -1023,11 +1026,10 @@ describe('a location that cannot be read or written', () => {
     const id = unitId({ project: 'p', stage: 'unit', unit: 'a', mode: 'full' });
     assert.deepEqual(await cache.lists(id), []);
     assert.equal(await cache.writeList(id, ['a.js']), null);
-    await cache.useList(id, `${'0'.repeat(64)}.json`);
     // One failure for the entries and one for the lists.
     await cache.removeOld();
     assert.equal(await cache.remove(key), false);
-    assert.equal(failures.length, 9);
+    assert.equal(failures.length, 8);
     for (const failure of failures) {
       assert.ok(failure.path.startsWith(location), failure.path);
       assert.ok(failure.error instanceof Error);

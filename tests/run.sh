@@ -4280,6 +4280,24 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$RESULT" "r.stages[3].cache === 'reused' && r.stages[3].seconds === null && r.stages[3].exit_code === null"
     assert_not_contains 'stage-ran-setup' "$STAGES_DIR/units.out"
 
+    # A unit whose list of inputs cannot be written stores no pass: a pass
+    # under a list key with no list is one that no forced run finds. In a new
+    # cache, a file holds the name of the lists' directory.
+    (
+      deployment_config "$STAGES_DIR/units-blocked" config.json store
+      CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/units-blocked/config.json"
+      mkdir -p "$STAGES_DIR/units-blocked/store"
+      : >"$STAGES_DIR/units-blocked/store/units"
+      cached_gate 'a gate whose lists cannot be written'
+      assert_started 'a gate whose lists cannot be written' "$ALL"
+      assert_json "$RESULT" "r.cache.status === 'failed'"
+      test "$(node "$ROOT/tests/cache-entries.mjs" "$STAGES_DIR/units-blocked/store/results" unit "$(git -C "$UNITS_REPO" rev-parse 'HEAD^{tree}')" count)" = 0 ||
+        fail "a unit whose list cannot be written must store no pass"
+      rm "$STAGES_DIR/units-blocked/store/units"
+      cached_gate 'the gate after the lists could not be written'
+      assert_started 'the gate after the lists could not be written' "$ALL"
+    ) || exit 1
+
     # A removal of a directory that a step of the unit cache made, which fails,
     # is a cache failure: the stage keeps the verdict of its units. tests/rm-fails.mjs
     # makes the removal of each such directory fail after it removed it. In the
