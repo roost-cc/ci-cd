@@ -45,7 +45,7 @@
       "title": "The stages of the mode, in the order they run.",
       "type": "array",
       "items": {
-        "description": "a stage holds name, status, cache, seconds and saved_seconds",
+        "description": "a stage holds name, status, cache, seconds and saved_seconds; units_ran and units_reused are not required: a ci-cd from before units writes neither",
         "type": "object",
         "required": ["name", "status", "cache", "seconds", "saved_seconds"],
         "additionalProperties": false,
@@ -56,9 +56,20 @@
           "seconds": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/seconds" },
           "saved_seconds": {
             "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/saved_seconds"
+          },
+          "units_ran": {
+            "title": "A test stage with units: how many of its units ran (cache ran in gate.json). null for a stage without units.",
+            "$ref": "#/$defs/unit-count"
+          },
+          "units_reused": {
+            "title": "A test stage with units: how many of its units were reused (cache reused in gate.json). null for a stage without units.",
+            "$ref": "#/$defs/unit-count"
           }
         }
       }
     }
+  },
+  "$defs": {
+    "unit-count": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] }
   }
 }
