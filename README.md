@@ -506,11 +506,12 @@ each list of inputs that a unit's runs produced, as the file
    nothing when the checkout changed during the run; the run prints one line
    that says why.
 4. **A forced run** looks up no unit: it starts every unit's command and
-   stores each pass, as any run does. When a unit fails, after its second run
-   in the full mode, and the cache holds a pass under one of the unit's keys
-   for this tree, the run removes that pass, so the next run of the tree runs
-   the unit. It adds the unit to `gate.json` `contradicted` and prints one
-   line,
+   stores each pass, as any run does. When a unit fails (a unit that gets a
+   second run in the full mode fails when that run fails), the run removes
+   the pass under each of the unit's keys for this tree. A unit can hold a
+   pass under the tree's key and under the key of each list of its inputs.
+   So the next run of the tree runs the unit. For each pass that it removes,
+   the run adds an item to `gate.json` `contradicted` and prints one line,
    `ci-cd: unit <name> of stage <stage>: failed against a stored pass from <host> at <time>; the stored pass is removed`.
    This line is where a unit whose inputs miss a file shows itself. Unlike a
    stage, a unit that fails after `setup` failed in the same run contradicts

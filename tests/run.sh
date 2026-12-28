@@ -4404,23 +4404,35 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       test "$(unit_entries)" = 3 || fail "a unit failure on a changed checkout must keep its pass: $(unit_entries)"
     ) || exit 1
 
-    # A unit that fails against its stored pass: one line names the unit, its
-    # stage and the entry's host and time, gate.json lists it with its unit,
-    # and the entry is removed. Only a's pass goes.
-    STORED_A=$(node "$ROOT/tests/cache-entries.mjs" "$UNITS_STORE/results" unit "$tree" contradicted | grep -F '"unit":"tests/a.test.sh"')
+    # A forced gate in which a leaves no valid inputs stores a's pass under the
+    # tree's key too: a now holds a pass under its list key and one under the
+    # tree's key.
+    (
+      export CI_CD_FORCE=1 UNITS_NO_INPUTS=tests/a.test.sh
+      cached_gate 'a forced gate in which a leaves no valid inputs'
+    ) || exit 1
+    test "$(unit_entries)" = 4 || fail "a must hold a pass under two keys: $(unit_entries)"
+
+    # A unit that fails against its stored passes: one line for each pass
+    # names the unit, its stage and the entry's host and time, gate.json lists
+    # each pass with its unit, and each entry is removed. Only a's passes go.
+    STORED_A=$(node "$ROOT/tests/cache-entries.mjs" "$UNITS_STORE/results" unit "$tree" contradicted | grep -F '"unit":"tests/a.test.sh"' | paste -sd, -)
     (
       export CI_CD_FORCE=1 UNITS_FAIL_FORCED=tests/a.test.sh
-      cached_gate 'a forced gate whose unit a fails against a stored pass' 1
+      cached_gate 'a forced gate whose unit a fails against two stored passes' 1
       # a fails twice: the full mode runs a failed unit once more, and the second run decides.
-      assert_started 'a forced gate whose unit a fails against a stored pass' "tests/a.test.sh $ALL"
-      assert_json "$RESULT" "JSON.stringify(r.contradicted) === JSON.stringify([$STORED_A])"
-      STORED_AT=$(node -e 'const e = JSON.parse(process.argv[1]); console.log(`${e.environment} at ${e.finished}`)' "$STORED_A")
-      test "$(grep -c 'against a stored pass' "$STAGES_DIR/units.out")" -eq 1 ||
-        fail "one line must name the contradicted unit: $(cat "$STAGES_DIR/units.out")"
-      assert_contains "$STAGES_DIR/units.out" \
-        "ci-cd: unit tests/a.test.sh of stage unit: failed against a stored pass from $STORED_AT; the stored pass is removed"
+      assert_started 'a forced gate whose unit a fails against two stored passes' "tests/a.test.sh $ALL"
+      assert_json "$RESULT" "const byKey = (a, b) => a.key.localeCompare(b.key);
+        JSON.stringify([...r.contradicted].sort(byKey)) === JSON.stringify([$STORED_A].sort(byKey)) && r.contradicted.length === 2"
+      test "$(grep -c 'against a stored pass' "$STAGES_DIR/units.out")" -eq 2 ||
+        fail "one line must name each contradicted pass of the unit: $(cat "$STAGES_DIR/units.out")"
+      node -e '
+        const lines = require("node:fs").readFileSync(process.argv[2], "utf8").split("\n");
+        const line = (e) => `ci-cd: unit tests/a.test.sh of stage unit: failed against a stored pass from ${e.environment} at ${e.finished}; the stored pass is removed`;
+        process.exit(JSON.parse(`[${process.argv[1]}]`).every((e) => lines.includes(line(e))) ? 0 : 1)' "$STORED_A" "$STAGES_DIR/units.out" ||
+        fail "a line must name each removed pass of a: $(cat "$STAGES_DIR/units.out")"
     ) || exit 1
-    test "$(unit_entries)" = 2 || fail "the contradicted unit pass must be removed: $(unit_entries)"
+    test "$(unit_entries)" = 2 || fail "each contradicted unit pass must be removed: $(unit_entries)"
     # The next gate of the tree runs a, and only a, and contradicts nothing.
     cached_gate 'the gate after a contradicted unit pass was removed'
     assert_started 'the gate after a contradicted unit pass was removed' 'tests/a.test.sh '
