@@ -3346,6 +3346,8 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     node -e '
       const fs = require("node:fs");
       const entry = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      // A flake failed and then passed: the stage ran again.
+      entry.result.reran = true;
       entry.flakes = Array.from({ length: 150000 }, (_, index) => ({ stage: "unit", id: `t${index}` }));
       entry.quarantined = Array.from({ length: 150000 }, (_, index) => ({ stage: "unit", id: `q${index}`, bug: "B-1" }));
       fs.writeFileSync(process.argv[1], JSON.stringify(entry));
