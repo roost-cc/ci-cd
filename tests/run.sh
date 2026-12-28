@@ -4058,6 +4058,23 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$RESULT" "r.stages[3].units[1].status === 'pass' && r.stages[3].units[1].reran === false"
     test "$(starts tests/b.test.sh)" = 1 || fail "a quarantined unit must not run again: $(cat "$UNITS_MARKS")"
   ) || exit 1
+  # A unit's quarantined test goes in gate.json also when the stage fails
+  # after the unit passed: one unit at a time, b passes by the quarantine rule
+  # and makes the units directory read-only, so c's directory cannot be made.
+  # root ignores `chmod a-w`.
+  if test "$(id -u)" -ne 0; then
+    (
+      export UNITS_QUARANTINED=tests/b.test.sh UNITS_LOCK=tests/b.test.sh
+      edit_config units 'c.stages.unit.units.concurrency = 1'
+      units_gate --mode full
+      chmod u+w "$(dirname "$(unit_dir tests/b.test.sh)")"
+      git -C "$STAGES_DIR/units" checkout -q -- .ci-cd.json
+      assert_code 1 "a unit stage that fails after a unit passed by the quarantine rule"
+      assert_gate_schema "$RESULT"
+      assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests/b.test.sh::slow network', bug: 'BUG-12' }])"
+      assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].units.map((u) => u.status + ':' + u.cache).join(' ') === 'pass:ran pass:ran fail:null'"
+    ) || exit 1
+  fi
   # A unit whose command exits 0 and leaves a report missing fails, and the
   # full mode does not run it again, as for a test stage.
   (
