@@ -13,6 +13,8 @@
 #                      $UNITS_FLAKY_MARKER is missing, and makes it
 #   UNITS_QUARANTINED  the unit it names fails only "slow network"
 #   UNITS_HANG         set: each unit sleeps 30.5151 s after its start line
+#   UNITS_HANG_TRAP    set: each unit starts a shell that ignores SIGTERM and
+#                      sleeps 30.6161 s, and waits for it
 #   UNITS_NO_COVERAGE  the unit it names passes and writes no coverage.lcov
 #   UNITS_NO_INPUTS    the unit it names writes no inputs file
 #   UNITS_BAD_INPUTS   the unit it names writes an inputs file without files
@@ -37,6 +39,7 @@ if [ "$CI_CD_UNIT" = "${UNITS_LEFTOVER_STORE:-}" ]; then
   mkdir -p "$CI_CD_UNIT_DIR.store/sub" && : >"$CI_CD_UNIT_DIR.store/sub/f" && chmod 555 "$CI_CD_UNIT_DIR.store/sub"
 fi
 if [ -n "${UNITS_HANG:-}" ]; then sleep 30.5151; fi
+if [ -n "${UNITS_HANG_TRAP:-}" ]; then sh -c "trap '' TERM; sleep 30.6161"; fi
 sleep "${UNITS_SLEEP:-0.3}"
 echo "unit-output $CI_CD_UNIT"
 echo "unit-error $CI_CD_UNIT" >&2

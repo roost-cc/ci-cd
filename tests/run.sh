@@ -4131,28 +4131,52 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     'ci-cd: units.whole_tree names a unit that the unit list did not print: tests/d.test.sh'
   git -C "$STAGES_DIR/units" checkout -q -- .ci-cd.json
 
-  # SIGTERM to a gate that runs two unit commands ends both, and the gate exits 143.
-  (
-    export UNITS_HANG=1
+  # SIGTERM to a gate that runs two unit commands ends both, and each process
+  # that they started, and the gate exits 143. $1 names the gate, $2 is the
+  # pattern of the sleep that each unit starts, and the rest are the gate's
+  # arguments. UNITS_HANG or UNITS_HANG_TRAP makes the units sleep.
+  interrupted_units() {
+    label=$1
+    sleeps=$2
+    shift 2
     rm -f "$UNITS_MARKS"
-    "$ROOT/bin/ci" gate --mode full --working-directory "$STAGES_DIR/units" >|"$STAGES_DIR/units.out" 2>&1 &
+    "$ROOT/bin/ci" gate --mode full "$@" >|"$STAGES_DIR/units.out" 2>&1 &
     units_pid=$!
     tries=0
     until [ "$(grep -c '^start ' "$UNITS_MARKS" 2>/dev/null)" = 2 ]; do
       tries=$((tries + 1))
-      test "$tries" -lt 100 || fail "two units did not start: $(cat "$STAGES_DIR/units.out")"
+      test "$tries" -lt 100 || fail "two units did not start in $label: $(cat "$STAGES_DIR/units.out")"
       sleep 0.1
     done
+    sleep 0.3
     kill -TERM "$units_pid"
     set +e
     wait "$units_pid"
     units_code=$?
     set -e
-    test "$units_code" -eq 143 || fail "an interrupted gate with units must exit 143, got $units_code: $(cat "$STAGES_DIR/units.out")"
-    if pgrep -f '^sleep 30[.]5151$' >/dev/null; then
-      fail "the interrupted gate left a unit running: $(pgrep -af '^sleep 30[.]5151$')"
+    test "$units_code" -eq 143 || fail "$label must exit 143, got $units_code: $(cat "$STAGES_DIR/units.out")"
+    if pgrep -f "^sleep $sleeps\$" >/dev/null; then
+      running=$(pgrep -af "^sleep $sleeps\$")
+      pkill -KILL -f "^sleep $sleeps\$" || true
+      fail "$label left a unit's process running: $running"
     fi
-    test "$(grep -c '^start ' "$UNITS_MARKS")" = 2 || fail "an interrupted gate must start no other unit: $(cat "$UNITS_MARKS")"
+    test "$(grep -c '^start ' "$UNITS_MARKS")" = 2 || fail "$label must start no other unit: $(cat "$UNITS_MARKS")"
+  }
+  (
+    export UNITS_HANG=1
+    interrupted_units 'an interrupted gate with units' '30[.]5151' --working-directory "$STAGES_DIR/units"
+  ) || exit 1
+  # A process of a unit that ignores SIGTERM outlives the unit's shell; the
+  # gate kills it after its grace time.
+  (
+    export UNITS_HANG_TRAP=1
+    interrupted_units 'an interrupted gate whose units ignore SIGTERM' '30[.]6161' --working-directory "$STAGES_DIR/units"
+  ) || exit 1
+  # A gate outside git keeps no record, and stops its units all the same.
+  (
+    cp -R "$ROOT/tests/fixtures/gate-v2-units" "$STAGES_DIR/units-outside-git"
+    export UNITS_HANG=1 CI_ARTIFACTS_DIR="$STAGES_DIR/units-outside-git-artifacts"
+    interrupted_units 'an interrupted gate outside git' '30[.]5151' --working-directory "$STAGES_DIR/units-outside-git"
   ) || exit 1
 
   # The result cache stores a pass for each unit, under a key made from the
