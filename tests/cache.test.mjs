@@ -51,11 +51,23 @@ function newCache(t, { location = join(tempDir(t), 'cache'), keepDays = 30 } = {
   return { cache, location, failures };
 }
 
-/** A stored pass of `stage` at the tree of `dir`, and a temp dir with its reports under their collected names. */
+// The reports of a pass of a test stage in these tests, as the cache checks
+// them: a JUnit report and the first of a list of coverage reports.
+const NAMES = { required: ['coverage-1.lcov', 'junit.xml'], retried: ['junit.first.xml'] };
+// The reports of a pass of a stage that collects none.
+const NO_REPORTS = { required: [], retried: [] };
+
+/**
+ * A stored pass of `stage` at the tree of `dir`, and for a test stage a temp
+ * dir with its reports (NAMES) under their collected names, else null.
+ */
 function pass(t, dir, stage = 'unit') {
-  const made = tempDir(t, 'ci-cd-cache-reports-');
-  writeFileSync(join(made, 'junit.xml'), '<testsuites/>\n');
-  writeFileSync(join(made, 'coverage-1.lcov'), 'SF:a.js\nend_of_record\n');
+  let made = null;
+  if (!['lint', 'typecheck'].includes(stage)) {
+    made = tempDir(t, 'ci-cd-cache-reports-');
+    writeFileSync(join(made, 'junit.xml'), '<testsuites/>\n');
+    writeFileSync(join(made, 'coverage-1.lcov'), 'SF:a.js\nend_of_record\n');
+  }
   return {
     pass: {
       tree: checkoutTree(dir),
@@ -216,12 +228,12 @@ describe('an entry', () => {
     assert.equal(checkoutTree(first), checkoutTree(second));
     const { cache, location, failures } = newCache(t);
     const { pass: stored, reports } = pass(t, first);
-    const key = await cache.store(stored, reports);
+    const key = await cache.store(stored, reports, NAMES);
     assert.equal(key, cacheKey(stored));
 
     const lookupKey = cacheKey({ ...stored, tree: checkoutTree(second) });
     assert.equal(lookupKey, key);
-    const entry = await cache.lookup(lookupKey);
+    const entry = await cache.lookup(lookupKey, NAMES);
     assert.deepEqual(Object.keys(entry), [
       'schema',
       'key',
@@ -260,7 +272,7 @@ describe('an entry', () => {
 
   test('a key with no entry finds nothing and reports nothing', async (t) => {
     const { cache, failures } = newCache(t);
-    assert.equal(await cache.lookup(cacheKey({ tree: 'a', stage: 'unit', mode: 'full' })), null);
+    assert.equal(await cache.lookup(cacheKey({ tree: 'a', stage: 'unit', mode: 'full' }), NAMES), null);
     assert.deepEqual(failures, []);
   });
 
@@ -269,7 +281,7 @@ describe('an entry', () => {
     const key = cacheKey({ tree: 'a', stage: 'unit', mode: 'full' });
     mkdirSync(join(location, 'results', key), { recursive: true });
     writeFileSync(join(location, 'results', key, 'entry.json'), '{ not json');
-    assert.equal(await cache.lookup(key), null);
+    assert.equal(await cache.lookup(key, NAMES), null);
     assert.equal(failures.length, 1);
   });
 
@@ -295,22 +307,41 @@ describe('an entry', () => {
     ['a flake of another stage', (entry) => (entry.flakes = [{ stage: 'e2e', id: 'a' }])],
     ['a quarantined test of another stage', (entry) => (entry.quarantined = [{ stage: 'e2e', id: 'a', bug: 'B-1' }])],
     ['a report named twice', (entry) => entry.reports.push(entry.reports[0])],
+    // The reports of a pass of the stage: each one that it collects, and no other.
+    ['no report listed', (entry) => (entry.reports = [])],
+    [
+      'only the coverage report listed',
+      (entry) => (entry.reports = entry.reports.filter((r) => r.name !== 'junit.xml')),
+    ],
+    [
+      'a report that the stage does not collect',
+      (entry) => entry.reports.push({ ...entry.reports[0], name: 'other.xml' }),
+    ],
+    [
+      "a first run's report of a stage that did not run again",
+      (entry) => entry.reports.push({ ...entry.reports[0], name: 'junit.first.xml' }),
+    ],
+    // A result that no pass of the stage has.
+    ['an exit code of null', (entry) => (entry.result.exit_code = null)],
+    ['a failed command and no quarantined test', (entry) => (entry.result.exit_code = 4)],
+    ['a flake of a stage that did not run again', (entry) => (entry.flakes = [{ stage: 'unit', id: 'a' }])],
+    ['a finished time that is no real time', (entry) => (entry.finished = '2026-02-31T00:00:00.000Z')],
   ];
   for (const [name, change] of broken) {
     test(`an entry with ${name} is reported, finds nothing, and the next store replaces it`, async (t) => {
       const { cache, location, failures } = newCache(t);
       const { pass: stored, reports } = pass(t, repo(t));
-      const key = await cache.store(stored, reports);
+      const key = await cache.store(stored, reports, NAMES);
       const entryJson = join(location, 'results', key, 'entry.json');
       const entry = JSON.parse(readFileSync(entryJson, 'utf8'));
       change(entry);
       writeFileSync(entryJson, JSON.stringify(entry));
-      assert.equal(await cache.lookup(key), null);
+      assert.equal(await cache.lookup(key, NAMES), null);
       assert.equal(failures.length, 1);
       assert.match(failures[0].error.message, new RegExp(`^not a ${CACHE_SCHEMA} entry of key ${key}: `));
-      assert.equal(await cache.store(stored, reports), key);
+      assert.equal(await cache.store(stored, reports, NAMES), key);
       assert.deepEqual(readdirSync(join(location, 'results')), [key]);
-      assert.equal((await cache.lookup(key)).commit, stored.commit);
+      assert.equal((await cache.lookup(key, NAMES)).commit, stored.commit);
       assert.equal(failures.length, 1);
     });
   }
@@ -318,34 +349,118 @@ describe('an entry', () => {
   test('of a stage that the cache never stores finds nothing, also under its own key', async (t) => {
     const { cache, location, failures } = newCache(t);
     const { pass: stored, reports } = pass(t, repo(t), 'setup');
-    const key = await cache.store(stored, reports);
+    const key = await cache.store(stored, reports, NAMES);
     assert.equal(key, cacheKey(stored));
     assert.ok(existsSync(join(location, 'results', key)));
-    assert.equal(await cache.lookup(key), null);
+    assert.equal(await cache.lookup(key, NAMES), null);
     assert.match(failures[0].error.message, /the cache stores no pass of the stage setup/);
   });
 
   test('a lint or typecheck pass exits 0; a test stage may exit otherwise, through a quarantined test', async (t) => {
     const dir = repo(t);
-    for (const [stage, exitCode, found] of [
-      ['lint', 4, false],
-      ['typecheck', 1, false],
-      ['unit', 4, true],
-      ['e2e', 1, true],
+    const quarantined = (stage) => [{ stage, id: 'a', bug: 'B-1' }];
+    for (const [stage, change, found] of [
+      ['lint', (entry) => (entry.result.exit_code = 4), false],
+      ['typecheck', (entry) => (entry.result.exit_code = 1), false],
+      ['unit', (entry) => (entry.result.exit_code = 4), false],
+      [
+        'unit',
+        (entry) =>
+          Object.assign(entry, { result: { ...entry.result, exit_code: 4 }, quarantined: quarantined('unit') }),
+        true,
+      ],
+      [
+        'e2e',
+        (entry) => Object.assign(entry, { result: { ...entry.result, exit_code: 1 }, quarantined: quarantined('e2e') }),
+        true,
+      ],
+      // A flake failed and then passed in a rerun.
+      [
+        'unit',
+        (entry) =>
+          Object.assign(entry, { result: { ...entry.result, reran: true }, flakes: [{ stage: 'unit', id: 'a' }] }),
+        true,
+      ],
     ]) {
       const { cache, location } = newCache(t);
       const { pass: stored, reports } = pass(t, dir, stage);
-      const key = await cache.store(stored, reports);
-      editEntry(location, key, (entry) => (entry.result.exit_code = exitCode));
-      assert.equal((await cache.lookup(key)) !== null, found, `${stage} exiting ${exitCode}`);
+      const names = reports ? NAMES : NO_REPORTS;
+      const key = await cache.store(stored, reports, names);
+      editEntry(location, key, change);
+      assert.equal((await cache.lookup(key, names)) !== null, found, `${stage}: ${change}`);
     }
   });
+
+  test("a stage that ran again may keep its first run's JUnit report", async (t) => {
+    const { cache, failures } = newCache(t);
+    const { pass: stored, reports } = pass(t, repo(t));
+    writeFileSync(join(reports, 'junit.first.xml'), '<testsuites/>\n');
+    const key = await cache.store({ ...stored, result: { ...stored.result, reran: true } }, reports, NAMES);
+    const reportsDir = join(tempDir(t), 'unit');
+    assert.equal(await cache.restore(await cache.lookup(key, NAMES), reportsDir), true);
+    assert.deepEqual(readdirSync(reportsDir).sort(), ['coverage-1.lcov', 'junit.first.xml', 'junit.xml']);
+    assert.deepEqual(failures, []);
+  });
+
+  // Damage under the key's name: the wrong kind of file in a place of the entry.
+  const wrongFiles = [
+    [
+      'a directory as entry.json',
+      (dir) => {
+        rmSync(join(dir, 'entry.json'));
+        mkdirSync(join(dir, 'entry.json'));
+      },
+    ],
+    [
+      'a file in place of reports/',
+      (dir) => {
+        rmSync(join(dir, 'reports'), { recursive: true });
+        writeFileSync(join(dir, 'reports'), 'x\n');
+      },
+    ],
+    [
+      "a file under the key's name",
+      (dir) => {
+        rmSync(dir, { recursive: true });
+        writeFileSync(dir, 'x\n');
+      },
+    ],
+  ];
+  for (const [name, damage] of wrongFiles) {
+    test(`with ${name} restores nothing, and the next store repairs it for the next lookup`, async (t) => {
+      const { cache, location, failures } = newCache(t);
+      const { pass: stored, reports } = pass(t, repo(t));
+      const key = await cache.store(stored, reports, NAMES);
+      damage(join(location, 'results', key));
+      const found = await cache.lookup(key, NAMES);
+      if (found) assert.equal(await cache.restore(found, join(tempDir(t), 'unit')), false);
+      assert.equal(failures.length, 1);
+      assert.equal(await cache.store(stored, reports, NAMES), key);
+      const repaired = await cache.lookup(key, NAMES);
+      assert.equal(await cache.restore(repaired, join(tempDir(t), 'unit')), true);
+      assert.deepEqual(readdirSync(join(location, 'results')), [key]);
+      assert.equal(failures.length, 1);
+    });
+  }
 
   // A report of the entry that is gone or differs from the one entry.json names.
   const damaged = [
     ['a missing report', (reports) => rmSync(join(reports, 'coverage-1.lcov'))],
     ['a changed report', (reports) => writeFileSync(join(reports, 'junit.xml'), '<testsuites><x/></testsuites>\n')],
     ['no reports directory', (reports) => rmSync(reports, { recursive: true })],
+    [
+      'a report that the run may not read',
+      (reports) => {
+        chmodSync(join(reports, 'junit.xml'), 0o000);
+        // A process that may read any file, such as root, reads it all the same.
+        try {
+          readFileSync(join(reports, 'junit.xml'));
+          writeFileSync(join(reports, 'junit.xml'), '<testsuites><x/></testsuites>\n');
+        } catch {
+          // The mode holds.
+        }
+      },
+    ],
     [
       'a report that is a symbolic link',
       (reports) => {
@@ -359,33 +474,23 @@ describe('an entry', () => {
     test(`with ${name} restores nothing, and the next store repairs it for the next restore`, async (t) => {
       const { cache, location, failures } = newCache(t);
       const { pass: stored, reports } = pass(t, repo(t));
-      const key = await cache.store(stored, reports);
+      const key = await cache.store(stored, reports, NAMES);
       damage(join(location, 'results', key, 'reports'));
-      const entry = await cache.lookup(key);
+      const entry = await cache.lookup(key, NAMES);
       const reportsDir = join(tempDir(t), 'unit');
       assert.equal(await cache.restore(entry, reportsDir), false);
       assert.equal(failures.length, 1);
       // A restore that fails leaves nothing where the stage puts its reports, and nothing beside it.
       assert.deepEqual(readdirSync(join(reportsDir, '..')), []);
       // The stage runs, and its store replaces the damaged entry.
-      assert.equal(await cache.store(stored, reports), key);
-      const repaired = await cache.lookup(key);
+      assert.equal(await cache.store(stored, reports, NAMES), key);
+      const repaired = await cache.lookup(key, NAMES);
       assert.equal(await cache.restore(repaired, reportsDir), true);
       assert.deepEqual(readdirSync(reportsDir).sort(), ['coverage-1.lcov', 'junit.xml']);
       assert.equal(readFileSync(join(reportsDir, 'junit.xml'), 'utf8'), '<testsuites/>\n');
       assert.equal(failures.length, 1);
     });
   }
-
-  test('stores a test stage with no report and restores an empty directory', async (t) => {
-    const { cache, failures } = newCache(t);
-    const { pass: stored } = pass(t, repo(t));
-    const key = await cache.store(stored, tempDir(t));
-    const reportsDir = join(tempDir(t), 'unit');
-    assert.equal(await cache.restore(await cache.lookup(key), reportsDir), true);
-    assert.deepEqual(readdirSync(reportsDir), []);
-    assert.deepEqual(failures, []);
-  });
 });
 
 describe('runs that use one key at the same time', () => {
@@ -393,30 +498,52 @@ describe('runs that use one key at the same time', () => {
     const dir = repo(t);
     const { cache, failures } = newCache(t);
     const first = pass(t, dir);
-    const key = await cache.store(first.pass, first.reports);
-    const read = await cache.lookup(key);
+    const key = await cache.store(first.pass, first.reports, NAMES);
+    const read = await cache.lookup(key, NAMES);
     // Another run removes the entry and stores another pass of the key, with other reports.
     assert.equal((await cache.remove(key)).commit, first.pass.commit);
     const second = pass(t, dir);
     second.pass.commit = 'f'.repeat(40);
     writeFileSync(join(second.reports, 'junit.xml'), '<testsuites name="second"/>\n');
-    assert.equal(await cache.store(second.pass, second.reports), key);
+    assert.equal(await cache.store(second.pass, second.reports, NAMES), key);
+    // Another run replaced the entry: no fault of the cache.
     assert.equal(await cache.restore(read, join(tempDir(t), 'unit')), false);
-    assert.equal(failures.length, 1);
+    assert.deepEqual(failures, []);
     const reportsDir = join(tempDir(t), 'unit');
-    assert.equal(await cache.restore(await cache.lookup(key), reportsDir), true);
+    assert.equal(await cache.restore(await cache.lookup(key, NAMES), reportsDir), true);
     assert.equal(readFileSync(join(reportsDir, 'junit.xml'), 'utf8'), '<testsuites name="second"/>\n');
+  });
+
+  test('a restore marks only the entry that its lookup read: none after a removal or a replacement', async (t) => {
+    const dir = repo(t);
+    const { cache, location, failures } = newCache(t);
+    // A lint pass has no report, so no report content tells the entries apart.
+    const first = pass(t, dir, 'lint');
+    const key = await cache.store(first.pass, first.reports, NO_REPORTS);
+    const read = await cache.lookup(key, NO_REPORTS);
+    // Another run contradicts the pass and removes it.
+    await cache.remove(key);
+    assert.equal(await cache.restore(read, join(tempDir(t), 'lint')), false);
+    assert.equal(existsSync(join(location, 'results', key)), false);
+    // A third run stores another pass of the key.
+    await cache.store({ ...first.pass, commit: 'f'.repeat(40) }, null, NO_REPORTS);
+    const entryJson = join(location, 'results', key, 'entry.json');
+    const old = new Date(Date.now() - 5 * DAY_MS);
+    utimesSync(entryJson, old, old);
+    assert.equal(await cache.restore(read, join(tempDir(t), 'lint')), false);
+    assert.ok(Date.now() - statSync(entryJson).mtimeMs > DAY_MS, "the replacement's time was set");
+    assert.deepEqual(failures, []);
   });
 
   test('a removal returns the pass that it removed, which another run may have stored after a lookup', async (t) => {
     const dir = repo(t);
     const { cache, failures } = newCache(t);
     const first = pass(t, dir);
-    const key = await cache.store(first.pass, first.reports);
+    const key = await cache.store(first.pass, first.reports, NAMES);
     await cache.remove(key);
     const second = pass(t, dir);
     second.pass.commit = 'f'.repeat(40);
-    await cache.store(second.pass, second.reports);
+    await cache.store(second.pass, second.reports, NAMES);
     assert.equal((await cache.remove(key)).commit, second.pass.commit);
     assert.equal(await cache.remove(key), null);
     assert.deepEqual(failures, []);
@@ -426,15 +553,15 @@ describe('runs that use one key at the same time', () => {
     const dir = repo(t);
     const { cache, location, failures } = newCache(t);
     const base = pass(t, dir);
-    const key = await cache.store(base.pass, base.reports);
+    const key = await cache.store(base.pass, base.reports, NAMES);
     writeFileSync(join(location, 'results', key, 'entry.json'), '{ not json');
     const seen = [];
     const commits = Array.from({ length: 9 }, (_, index) => String(index + 1).repeat(40));
     const results = await Promise.all(
       commits.map(async (commit) => {
-        const stored = await cache.store({ ...base.pass, commit }, base.reports);
+        const stored = await cache.store({ ...base.pass, commit }, base.reports, NAMES);
         // What the key holds as soon as this store returns.
-        seen.push((await cache.lookup(key)).commit);
+        seen.push((await cache.lookup(key, NAMES)).commit);
         return stored;
       }),
     );
@@ -511,12 +638,12 @@ describe('a store', () => {
     const dir = repo(t);
     const { cache, location, failures } = newCache(t);
     const first = pass(t, dir);
-    const key = await cache.store(first.pass, first.reports);
+    const key = await cache.store(first.pass, first.reports, NAMES);
     const second = pass(t, dir);
     second.pass.commit = 'f'.repeat(40);
-    assert.equal(await cache.store(second.pass, second.reports), key);
+    assert.equal(await cache.store(second.pass, second.reports, NAMES), key);
     assert.deepEqual(readdirSync(join(location, 'results')), [key]);
-    assert.equal((await cache.lookup(key)).commit, first.pass.commit);
+    assert.equal((await cache.lookup(key, NAMES)).commit, first.pass.commit);
     assert.deepEqual(failures, []);
   });
 
@@ -526,7 +653,7 @@ describe('a store', () => {
     const { pass: stored, reports } = pass(t, dir);
     // A directory among the reports cannot be read as a report.
     mkdirSync(join(reports, 'junit-2.xml'));
-    assert.equal(await cache.store(stored, reports), null);
+    assert.equal(await cache.store(stored, reports, NAMES), null);
     assert.equal(failures.length, 1);
     assert.deepEqual(readdirSync(join(location, 'results')), []);
   });
@@ -540,12 +667,12 @@ describe('a store', () => {
       const { cache, failures } = newCache(t);
       const { pass: full, reports } = pass(t, dir);
       const { target, platform, ...rest } = full;
-      const key = await cache.store({ ...rest, ...missing }, reports);
+      const key = await cache.store({ ...rest, ...missing }, reports, NAMES);
       assert.equal(
         key,
         cacheKey({ tree: rest.tree, stage: rest.stage, mode: rest.mode, target: null, platform: null }),
       );
-      const entry = await cache.lookup(key);
+      const entry = await cache.lookup(key, NAMES);
       assert.equal(entry.target, null);
       assert.equal(entry.platform, null);
       assert.deepEqual(failures, []);
@@ -559,8 +686,8 @@ describe('a store', () => {
     const key = cacheKey(stored);
     mkdirSync(join(location, 'results', key, 'reports'), { recursive: true });
     writeFileSync(join(location, 'results', key, 'reports', 'junit.xml'), '<testsuites/>\n');
-    assert.equal(await cache.store(stored, reports), key);
-    assert.equal((await cache.lookup(key)).commit, stored.commit);
+    assert.equal(await cache.store(stored, reports, NAMES), key);
+    assert.equal((await cache.lookup(key, NAMES)).commit, stored.commit);
     assert.deepEqual(readdirSync(join(location, 'results')), [key]);
     assert.deepEqual(failures, []);
   });
@@ -573,7 +700,7 @@ describe('removal', () => {
     const keys = [];
     for (const stage of ['unit', 'lint']) {
       const { pass: stored, reports } = pass(t, dir, stage);
-      keys.push(await cache.store(stored, reports));
+      keys.push(await cache.store(stored, reports, NAMES));
     }
     const [oldKey, newKey] = keys;
     const results = join(location, 'results');
@@ -599,7 +726,7 @@ describe('removal', () => {
     const dir = repo(t);
     const { cache, location, failures } = newCache(t, { keepDays: 10 });
     const { pass: stored, reports } = pass(t, dir);
-    const key = await cache.store(stored, reports);
+    const key = await cache.store(stored, reports, NAMES);
     const results = join(location, 'results');
     const old = new Date(Date.now() - 11 * DAY_MS);
     utimesSync(join(results, key, 'entry.json'), old, old);
@@ -619,8 +746,8 @@ describe('removal', () => {
       const left = readdirSync(results);
       assert.equal(left.length, 1);
       assert.ok(left[0].startsWith('.tmp-'), left[0]);
-      assert.equal(await cache.store(stored, reports), key);
-      assert.equal((await cache.lookup(key)).commit, stored.commit);
+      assert.equal(await cache.store(stored, reports, NAMES), key);
+      assert.equal((await cache.lookup(key, NAMES)).commit, stored.commit);
     } finally {
       for (const name of readdirSync(results)) chmodSync(join(results, name, 'reports'), 0o700);
     }
@@ -652,12 +779,71 @@ describe('removal', () => {
     const keys = [];
     for (const stage of ['unit', 'lint']) {
       const { pass: stored, reports } = pass(t, dir, stage);
-      keys.push(await cache.store(stored, reports));
+      keys.push(await cache.store(stored, reports, NAMES));
     }
     assert.equal((await cache.remove(keys[0])).key, keys[0]);
-    assert.equal(await cache.lookup(keys[0]), null);
+    assert.equal(await cache.lookup(keys[0], NAMES), null);
     assert.deepEqual(readdirSync(join(location, 'results')), [keys[1]]);
     assert.equal(await cache.remove(keys[0]), null);
+    assert.deepEqual(failures, []);
+  });
+
+  // An entry.json that the removal cannot read: the removal goes on, and reports it.
+  const unreadable = [
+    ['that does not parse', (entryJson) => writeFileSync(entryJson, '{ not json')],
+    [
+      'of another key',
+      (entryJson) => writeFileSync(entryJson, readFileSync(entryJson, 'utf8').replace(/"key": "./, '"key": "0')),
+    ],
+    [
+      'that is a directory',
+      (entryJson) => {
+        rmSync(entryJson);
+        mkdirSync(entryJson);
+      },
+    ],
+    ['that the run may not read', (entryJson) => chmodSync(entryJson, 0o000)],
+  ];
+  for (const [name, damage] of unreadable) {
+    test(`of one key with an entry.json ${name} removes the entry and reports the failure`, async (t) => {
+      const { cache, location, failures } = newCache(t);
+      const { pass: stored, reports } = pass(t, repo(t));
+      const key = await cache.store(stored, reports, NAMES);
+      const entryJson = join(location, 'results', key, 'entry.json');
+      damage(entryJson);
+      if (name === 'that the run may not read') {
+        // A process that may read any file, such as root, reads it all the same.
+        try {
+          readFileSync(entryJson);
+          return t.skip('this process can read a file of mode 0000');
+        } catch {
+          // The mode holds.
+        }
+      }
+      assert.equal(await cache.remove(key), null);
+      assert.equal(failures.length, 1);
+      assert.equal(failures[0].path, entryJson);
+      assert.deepEqual(readdirSync(join(location, 'results')), []);
+    });
+  }
+
+  test('of one key with no entry.json removes the directory and reports nothing', async (t) => {
+    const { cache, location, failures } = newCache(t);
+    const { pass: stored, reports } = pass(t, repo(t));
+    const key = await cache.store(stored, reports, NAMES);
+    rmSync(join(location, 'results', key, 'entry.json'));
+    assert.equal(await cache.remove(key), null);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(readdirSync(join(location, 'results')), []);
+  });
+
+  test("removes an old file under a key's name", async (t) => {
+    const { cache, location, failures } = newCache(t, { keepDays: 10 });
+    const key = cacheKey({ tree: 'a'.repeat(40), stage: 'unit', mode: 'full' });
+    mkdirSync(join(location, 'results'), { recursive: true });
+    writeFileSync(join(location, 'results', key), 'x\n');
+    await cache.removeOld();
+    assert.deepEqual(readdirSync(join(location, 'results')), []);
     assert.deepEqual(failures, []);
   });
 
@@ -677,10 +863,10 @@ describe('a location that cannot be read or written', () => {
     const { pass: stored, reports } = pass(t, dir);
     const key = cacheKey(stored);
 
-    assert.equal(await cache.lookup(key), null);
+    assert.equal(await cache.lookup(key, NAMES), null);
     const entry = { key, reports: [{ name: 'junit.xml', sha256: '0'.repeat(64) }] };
     assert.equal(await cache.restore(entry, join(tempDir(t), 'reports')), false);
-    assert.equal(await cache.store(stored, reports), null);
+    assert.equal(await cache.store(stored, reports, NAMES), null);
     await cache.removeOld();
     assert.equal(await cache.remove(key), false);
     assert.equal(failures.length, 5);

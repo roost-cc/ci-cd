@@ -304,8 +304,14 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
 - **A reused stage** has the status `pass`. Its reports are copied into the
   run's reports directory, where a run of the stage puts them, and the run
   adds its flakes and quarantined tests to `gate.json`. The run changes no
-  file of the checkout. Each report must have the content that `entry.json`
-  names: a report that is missing or differs makes the entry count as none.
+  file of the checkout. `entry.json` must list each report that the stage
+  collects (`.ci-cd.json` `reports`), and no other report, apart from the
+  first run's JUnit reports of a stage that ran again. Each report must have
+  the content that `entry.json` names: a report that is missing, that the
+  run cannot read, or that differs makes the entry count as none. The run
+  copies the reports and marks the entry as used under the cache's lock, and
+  only while the key still holds the entry that it read: after another run
+  removed or replaced it, the stage runs.
   A pass is reused only while the checkout is still clean and at the key's
   tree: once a stage, `setup` too, changes the checkout, no later stage is
   reused or stored in that run.
@@ -331,15 +337,22 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
 - **A cache that fails** never changes the verdict. A read or a restore that
   fails counts as no entry, and the stage runs; so does an `entry.json` that
   its schema refuses or that is no pass of its key: its tree, stage, mode,
-  target or platform gives another key, its stage is never stored, a `lint`
-  or `typecheck` pass did not exit 0, or it lists a test of another stage. A
+  target or platform gives another key, its stage is never stored, its
+  `finished` is no real time, it has no exit code, a `lint` or `typecheck`
+  pass did not exit 0, a test stage's pass that did not exit 0 has no
+  quarantined test, it lists a flake of a stage that did not run again, or it
+  lists a test of another stage. So does the wrong kind of file in the
+  entry's place, such as a file under the key's name or a directory as
+  `entry.json`. A
   restore writes the reports beside the stage's place and moves them there
   when all are written, so a restore that fails leaves nothing in the way of
   the stage. The stage's store replaces an entry that the cache cannot use. A
-  write that fails stores nothing. The run prints one warning with the path
+  write that fails stores nothing. A removal of an entry whose `entry.json`
+  cannot be read removes it, and counts as a failure. The run prints one warning with the path
   and the error, once, and `gate.json` has `cache.status: "failed"`.
 - **Removal.** A run that stored an entry removes each entry that no run used
-  for `cache.keep_days` days, and each unfinished write older than one day.
+  for `cache.keep_days` days, each file or directory under a key's name that
+  has no `entry.json`, and each unfinished write older than one day.
   A run that reuses an entry marks it as used.
 - **A forced run.** `gate --force` or `check --force`, or `CI_CD_FORCE=1` in
   the environment of any entry point (a git hook, a CI job), reads no entry.
@@ -365,7 +378,8 @@ An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
 stage, the key's parts, the commit and host name of the run that stored it,
 its result and the SHA-256 of each report, and `reports/`. A run writes an
 entry under another name and renames it into place, so a reader sees a whole
-entry or none. A change to an entry in place, a repair or a removal, holds the
+entry or none. A change to an entry in place, a repair, a removal or the mark
+of a reused entry, holds the
 cache's lock, a `flock(2)` lock on the file `<location>/lock`, so two runs
 never change one key at once; when two runs store a key, the first whole entry
 stays. The line of a removed pass names the pass that the removal took. The schema of `entry.json` is
