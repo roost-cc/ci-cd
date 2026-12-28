@@ -8,6 +8,7 @@
 # track. Its test IDs are
 # <unit>::works and <unit>::slow network. It exits 1 when a test failed:
 #   UNITS_FAIL         the unit it names fails "works" on every run
+#   UNITS_FAIL_FORCED  the unit it names fails "works" while CI_CD_FORCE is set
 #   UNITS_FLAKY        the unit it names fails "works" while the file
 #                      $UNITS_FLAKY_MARKER is missing, and makes it
 #   UNITS_QUARANTINED  the unit it names fails only "slow network"
@@ -27,6 +28,7 @@ echo "unit-error $CI_CD_UNIT" >&2
 
 works=pass slow=pass
 if [ "$CI_CD_UNIT" = "${UNITS_FAIL:-}" ]; then works=fail; fi
+if [ "$CI_CD_UNIT" = "${UNITS_FAIL_FORCED:-}" ] && [ -n "${CI_CD_FORCE:-}" ]; then works=fail; fi
 if [ "$CI_CD_UNIT" = "${UNITS_FLAKY:-}" ] && [ ! -e "${UNITS_FLAKY_MARKER:?}" ]; then
   : >"$UNITS_FLAKY_MARKER"
   works=fail

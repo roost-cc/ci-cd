@@ -73,12 +73,16 @@
   },
   "$defs": {
     "contradicted": {
-      "description": "a contradicted pass holds its stage, its key, and the environment and finished of the run that stored it",
+      "description": "a contradicted pass holds its stage, its unit, its key, and the environment and finished of the run that stored it",
       "type": "object",
       "required": ["stage", "key", "environment", "finished"],
       "additionalProperties": false,
       "properties": {
         "stage": { "$ref": "#/$defs/stage-name" },
+        "unit": {
+          "title": "The unit of a test stage with units whose failure contradicted its pass; null for a whole stage. Not required: a ci-cd from before units writes none.",
+          "anyOf": [{ "$ref": "#/$defs/unit/properties/name" }, { "type": "null" }]
+        },
         "key": { "$ref": "#/$defs/cache-key" },
         "environment": { "$ref": "#/$defs/from/properties/environment" },
         "finished": { "$ref": "#/$defs/time" }

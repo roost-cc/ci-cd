@@ -30,7 +30,8 @@ else if (command === 'drop') {
   for (const { key } of found) console.log(join(dir, key));
 } else if (command === 'contradicted') {
   for (const { key, entry } of found) {
-    console.log(JSON.stringify({ stage, key, environment: entry.environment, finished: entry.finished }));
+    const unit = entry.unit ?? null;
+    console.log(JSON.stringify({ stage, unit, key, environment: entry.environment, finished: entry.finished }));
   }
 } else if (command === 'edit') {
   const change = new Function('entry', code);
