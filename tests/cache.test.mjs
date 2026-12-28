@@ -538,6 +538,46 @@ describe('an entry', () => {
     assert.equal('unit' in (await cache.lookup(stageKey, NAMES)), false);
   });
 
+  test('of a unit is removed by the identity of the pass that the caller names, and else named by none', async (t) => {
+    const dir = repo(t);
+    const { cache, location, failures } = newCache(t);
+    const { pass: stored, reports } = pass(t, dir);
+    const unit = 'tests/a.test.js';
+    const id = unitId({ project: 'p', stage: 'unit', unit, mode: 'full', target: 'local', platform: 'linux/amd64' });
+    const treeKey = unitKey(id, { tree: stored.tree });
+    const onTree = unitIdentity(stored, unit, { tree: stored.tree });
+    const edits = [
+      ['unit', 'other'],
+      ['stage', 'integration'],
+      ['mode', 'fast'],
+      ['target', 'y'],
+      ['platform', 'x'],
+      ['tree', 'f'.repeat(40)],
+    ];
+    for (const [field, value] of edits) {
+      assert.equal(await cache.store({ ...stored, unit, key: treeKey }, reports, NAMES, onTree), treeKey);
+      editEntry(location, treeKey, (entry) => {
+        entry[field] = value;
+      });
+      failures.length = 0;
+      // The entry goes, and the removal names no pass: it is not the pass of the unit.
+      assert.equal(await cache.remove(treeKey, onTree), null, field);
+      assert.match(failures[0].error.message, new RegExp(`its ${field} is "${value}"`));
+      assert.deepEqual(readdirSync(join(location, 'results')), [], field);
+    }
+    // The removal of a whole stage names no pass of a unit under the stage's key.
+    const stageKey = await cache.store(stored, reports, NAMES);
+    editEntry(location, stageKey, (entry) => {
+      entry.unit = unit;
+    });
+    failures.length = 0;
+    assert.equal(await cache.remove(stageKey), null);
+    assert.equal(failures.length, 1);
+    // The pass that the caller names is the one that the removal returns.
+    assert.equal(await cache.store({ ...stored, unit, key: treeKey }, reports, NAMES, onTree), treeKey);
+    assert.equal((await cache.remove(treeKey, onTree)).unit, unit);
+  });
+
   test('a key with no entry finds nothing and reports nothing', async (t) => {
     const { cache, failures } = newCache(t);
     assert.equal(await cache.lookup(cacheKey({ tree: 'a', stage: 'unit', mode: 'full' }), NAMES), null);
