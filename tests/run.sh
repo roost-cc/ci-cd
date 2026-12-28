@@ -4166,6 +4166,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       const ran = first.stages[3];
       const sum = Math.round(ran.units.reduce((total, unit) => total + unit.seconds, 0) * 10) / 10;
       const ok = stage.status === "pass" && stage.cache === "reused" && stage.from === null && stage.saved_seconds === sum &&
+        stage.seconds === null && stage.exit_code === null &&
         stage.units.every((unit, index) => unit.status === "pass" && unit.cache === "reused" && unit.seconds === 0 &&
           unit.saved_seconds === ran.units[index].seconds && unit.reran === false) &&
         JSON.stringify(now.coverage) === JSON.stringify(first.coverage);
@@ -4182,6 +4183,12 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     unit_reports="$(unit_dir tests/a.test.sh)/coverage.lcov $(unit_dir tests/b.test.sh)/coverage.lcov $(unit_dir tests/c.test.sh)/coverage.lcov"
     test "$(diff_cover_args 1 | cut -d' ' -f1-3)" = "$unit_reports" ||
       fail "coverage must read each restored unit report: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+    assert_contains "$STAGES_DIR/units.out" 'ci-cd: stage unit: pass: every unit was reused'
+    # ci stats counts the fully reused unit stage as reused, and not as ran: the
+    # first gate ran setup, lint, unit, integration, coverage and vulns; the
+    # second ran coverage and vulns, and reused lint, unit and integration.
+    "$ROOT/bin/ci" stats --json >|"$STAGES_DIR/units-stats.json"
+    assert_json "$STAGES_DIR/units-stats.json" "r.length === 1 && r[0].runs === 2 && r[0].stages_ran === 8 && r[0].stages_reused === 3"
 
     # From here, only the unit stage is stored, and no unit is of whole_tree.
     # A change to .ci-cd.json runs every unit.
@@ -4202,8 +4209,19 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     # A change to an ignored file runs no unit and no setup.
     after_commit 'a change to an ignored file' 'echo changed >>app/README.md' ''
     assert_stages "$RESULT" 'setup:skip lint:skip typecheck:skip unit:pass integration:skip e2e:skip coverage:pass vulns:pass'
-    assert_json "$RESULT" "r.stages[3].cache === 'reused'"
+    assert_json "$RESULT" "r.stages[3].cache === 'reused' && r.stages[3].seconds === null && r.stages[3].exit_code === null"
     assert_not_contains 'stage-ran-setup' "$STAGES_DIR/units.out"
+
+    # With the cache, list runs before setup. A list that fails fails the stage
+    # before its first unit; setup, which no other stage needed, says so.
+    (
+      export UNITS_LIST=fail
+      cached_gate 'a gate whose list fails' 1
+      assert_started 'a gate whose list fails' ''
+      assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[0].status === 'skip' &&
+        r.stages[0].reason === 'no stored stage had to run: unit failed before its first unit, and each other one was reused or skipped'"
+      assert_not_contains 'stage-ran-setup' "$STAGES_DIR/units.out"
+    ) || exit 1
 
     # A change to a file that matches neither list, to the quarantine list, or
     # to a lockfile runs every unit, also when the lockfile matches ignored.
@@ -4253,6 +4271,14 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_started "the $run gate whose setup fails" "$ALL"
       assert_contains "$STAGES_DIR/units.out" 'ci-cd: stage unit: no unit is stored: setup failed in this run'
     done
+    # The fast mode stops at that setup, which runs before the first unit: the
+    # unit stage did not start, and lists no unit.
+    units_gate --mode fast
+    assert_code 1 'a fast gate whose setup fails'
+    assert_gate_schema "$RESULT"
+    assert_stages "$RESULT" 'setup:fail lint:skip typecheck:skip unit:not_run'
+    assert_json "$RESULT" "r.stages[3].cache === null && r.stages[3].seconds === null && r.stages[3].units === null"
+    test ! -e "$UNITS_MARKS" || fail "a fast gate whose setup fails must start no unit: $(cat "$UNITS_MARKS")"
     # A setup that passes, in a config that no earlier gate saw.
     edit_config units 'c.stages.setup.commands = ["echo stage-ran-setup", "true"]'
     git_commit "$UNITS_REPO" 'the setup again'
@@ -4305,6 +4331,20 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       fail "the run must start git ls-tree once: $(grep '^ls-' "$STAGES_DIR/units-git/log")"
     test "$(grep -c 'ls-files ' "$STAGES_DIR/units-git/log")" -le 2 ||
       fail "the run must start git ls-files at most twice: $(grep 'ls-files' "$STAGES_DIR/units-git/log")"
+
+    # The setup that waits for the first unit runs before the unit stage
+    # starts: its lines come first, and its time is not in the unit stage's
+    # seconds. A stage goes in a check record's steps when its first line
+    # prints, so the steps list setup first too.
+    edit_config units 'c.stages.setup.commands = ["sleep 2"]'
+    git_commit "$UNITS_REPO" 'a slow setup'
+    cached_gate 'a gate with a slow setup'
+    assert_started 'a gate with a slow setup' "$ALL"
+    setup_end=$(grep -n -E '^ci-cd: stage setup: pass ' "$STAGES_DIR/units.out" | cut -d: -f1)
+    unit_start=$(grep -n -x 'ci-cd: stage unit' "$STAGES_DIR/units.out" | cut -d: -f1)
+    test "$setup_end" -lt "$unit_start" ||
+      fail "setup must end before the unit stage starts: $(cat "$STAGES_DIR/units.out")"
+    assert_json "$RESULT" "r.stages[0].seconds >= 2 && r.stages[3].seconds < r.stages[0].seconds"
   ) || exit 1
 ) || exit 1
 

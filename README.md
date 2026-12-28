@@ -467,8 +467,13 @@ each list of inputs that a unit's runs produced, as the file
    write them, and the run marks the entry and the list as used. A forced run
    looks up nothing.
 2. **Setup.** When a unit must run, `setup` runs (if it waits) after the
-   lookup and before the first unit. When every unit and every stored stage
-   is reused or skipped, `setup` does not run.
+   lookup and before the stage starts its first unit; its time is not in the
+   stage's `seconds`. When every unit and every stored stage is reused or
+   skipped, `setup` does not run. So `list` and the checks of the stage's tools
+   run before `setup`, and must not need what `setup` makes, such as
+   `node_modules`. When they fail, the stage fails before its first unit, and
+   a `setup` that no other stage needed is skipped with the reason
+   `no stored stage had to run: <stage> failed before its first unit, and each other one was reused or skipped`.
 3. **Store.** After the units ran, the run stores the pass of each unit that
    ran and passed, with its two reports: it reads the unit's inputs file,
    writes the list if it is new, and stores the pass under the key. Its
@@ -483,9 +488,13 @@ In `gate.json`, a reused unit has `cache: "reused"`, `seconds` 0 and
 `saved_seconds`, the seconds of the run that stored it. The stage's `cache` is
 `reused` when every unit was reused and `ran` otherwise, its `saved_seconds`
 is the sum over the reused units (`null` when none was reused), and its `from`
-is `null`. Its `seconds` is the time that the stage took, also when every unit
-was reused. For each stage with units, the run starts `git ls-tree -r` at most
-once and `git ls-files` at most twice, whatever the number of units.
+is `null`. When every unit was reused, its `seconds` and `exit_code` are
+`null`, as for a reused stage, and the run prints
+`ci-cd: stage <stage>: pass: every unit was reused`. When the fast mode stops
+at the `setup` that runs before the first unit, the stage did not start: its
+`status` is `not_run` and its `units` is `null`. For each stage with units,
+the run starts `git ls-tree -r` at most once and `git ls-files` at most twice,
+whatever the number of units.
 
 With `units.inputs.v8_coverage`, this `ci-cd` reads no inputs: each unit is
 stored under the tree's key, and the line above names it.
@@ -682,10 +691,14 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   [The result cache](#the-result-cache)). A reused stage has `seconds` and
   `exit_code` `null`, `saved_seconds`, the seconds of the run that stored it,
   and `from`, that run's `{ "environment", "commit", "finished" }`: its host
-  name, the commit it ran on and when it stored the pass. For any other stage
+  name, the commit it ran on and when it stored the pass. A stage with units
+  is `reused` when every unit was reused, with `seconds` and `exit_code`
+  `null` and `from` `null`; its `saved_seconds` is the sum over its reused
+  units, also when its `cache` is `ran` (see
+  [Units in the cache](#units-in-the-cache)). For any other stage
   `saved_seconds` and `from` are `null`.
-- A test stage with units lists them in `units`; any other stage has
-  `units: null`. See [Units](#units).
+- A test stage with units lists them in `units`; any other stage, and a stage
+  with units that did not start, has `units: null`. See [Units](#units).
 - The top-level `cache` is `{ "status", "reason", "tree", "environment" }`.
   `status` is `on` when the run used the cache, `off` when it did not (no
   deployment config, or a checkout that is not clean), and `failed` when the
@@ -840,7 +853,9 @@ How a stage with units runs:
 
 1. The gate runs `list` and checks its names. The tools of `list` and of
    `command`, and the stage's `required_tools` and `required_env`, are checked
-   once for the stage.
+   once for the stage. With the cache, both happen before `setup`, so `list`
+   must not need what `setup` makes (see
+   [Units in the cache](#units-in-the-cache)).
 2. With the cache, the gate looks up each unit, and a unit with a stored pass
    does not run (see [Units in the cache](#units-in-the-cache)). The other
    units run, `concurrency` at a time. Each unit's directory is
@@ -862,7 +877,7 @@ How a stage with units runs:
    `<stage>/units/<hash>.first/`. The fast mode never runs a unit again.
 6. The stage passes when every unit passed or was reused. Its `exit_code` is the exit code
    of the first unit, in the list's order, that failed, else 0; it is `null`
-   when the stage failed before a unit ran.
+   when the stage failed before a unit ran, and when every unit was reused.
 
 The `coverage` stage reads the coverage report of each unit of this run,
 restored or new. Its

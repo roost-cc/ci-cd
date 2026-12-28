@@ -128,11 +128,11 @@
           "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
         },
         "seconds": {
-          "title": "How long the stage ran; null when it did not run.",
+          "title": "How long the stage ran; null when it did not run, and for a stage with units whose every unit was reused.",
           "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }]
         },
         "exit_code": {
-          "title": "The exit code the stage's commands, or its built-in check, ended with; null when none did.",
+          "title": "The exit code the stage's commands, or its built-in check, ended with; null when none did, as for a stage with units whose every unit was reused.",
           "anyOf": [{ "type": "integer" }, { "type": "null" }]
         },
         "reran": {
@@ -152,7 +152,7 @@
           "anyOf": [{ "$ref": "#/$defs/from" }, { "type": "null" }]
         },
         "units": {
-          "title": "A test stage with units: each unit that its list named, in the list's order; empty when the stage failed before it had the list. null for any other stage. Not required: a ci-cd from before units writes none.",
+          "title": "A test stage with units: each unit that its list named, in the list's order; empty when the stage failed before it had the list; null when the stage did not start. null for any other stage. Not required: a ci-cd from before units writes none.",
           "anyOf": [{ "type": "array", "items": { "$ref": "#/$defs/unit" } }, { "type": "null" }]
         }
       }
