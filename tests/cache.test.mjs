@@ -21,6 +21,7 @@ import { describe, test } from 'node:test';
 import { CACHE_SCHEMA, cacheKey, checkoutTree, isClean, openCache } from '../lib/cache.mjs';
 import { withFileLock } from '../lib/file-lock.mjs';
 import { RunnerError } from '../lib/runner-error.mjs';
+import { SHA256_HEX } from '../lib/schemas.mjs';
 import { DAY_MS } from '../lib/time.mjs';
 import { DEPLOYMENT_CONFIG_ENV, loadDeploymentConfig } from '../lib/vulns-fix.mjs';
 import { tempDir as tempDirWithPrefix } from './temp-dir.mjs';
@@ -172,7 +173,7 @@ describe('the key', () => {
 
   test('is the same for the same parts, and SHA-256 hex', () => {
     assert.equal(cacheKey({ ...parts }), cacheKey({ ...parts }));
-    assert.match(cacheKey(parts), /^[0-9a-f]{64}$/);
+    assert.match(cacheKey(parts), SHA256_HEX);
   });
 
   const changes = { tree: 'b'.repeat(40), stage: 'lint', mode: 'fast', target: 'ci', platform: 'linux/arm64' };

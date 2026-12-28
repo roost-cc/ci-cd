@@ -2968,20 +2968,10 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     cache_config config.json store
     CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/config.json"
     export CI_CD_DEPLOYMENT_CONFIG
-    # The number of entries of the stage $1 for the tree $2; with $3 = drop, removes them first.
+    # The number of entries of the stage $1 for the tree $2; with $3 = drop,
+    # removes them first. $3 may also be any other command of tests/cache-entries.mjs.
     entries() {
-      node -e '
-        const fs = require("node:fs");
-        const path = require("node:path");
-        const [dir, stage, tree, drop] = process.argv.slice(1);
-        const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name)) : [];
-        const found = names.filter((name) => {
-          const entry = JSON.parse(fs.readFileSync(path.join(dir, name, "entry.json"), "utf8"));
-          return entry.stage === stage && entry.tree === tree;
-        });
-        if (drop === "drop") for (const name of found) fs.rmSync(path.join(dir, name), { recursive: true });
-        console.log(drop === "drop" ? 0 : found.length);
-      ' "$STORE" "$1" "$2" "${3:-}"
+      node "$ROOT/tests/cache-entries.mjs" "$STORE" "$1" "$2" "${3:-count}" ${4+"$4"}
     }
     # gate.json $1 reuses each stage of $4 from the gate.json $2 of the commit $3:
     # the stage did not run, and its saved seconds are the seconds of $2.
@@ -3100,18 +3090,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
 
     # An entry that its schema refuses counts as no entry: the stage runs, and
     # the gate passes with one warning and a valid gate.json.
-    node -e '
-      const fs = require("node:fs");
-      const path = require("node:path");
-      const [dir, tree] = process.argv.slice(1);
-      for (const name of fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name))) {
-        const file = path.join(dir, name, "entry.json");
-        const entry = JSON.parse(fs.readFileSync(file, "utf8"));
-        if (entry.stage !== "lint" || entry.tree !== tree) continue;
-        delete entry.flakes;
-        fs.writeFileSync(file, JSON.stringify(entry));
-      }
-    ' "$STORE" "$CHECKED_TREE"
+    entries lint "$CHECKED_TREE" edit 'delete entry.flakes'
     v2_gate cached
     assert_code 0 "a gate with a malformed lint entry"
     assert_gate_schema "$RESULT"
@@ -3207,7 +3186,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
         assert_gate_schema "$RESULT"
         test "$(grep -c 'ci-cd: warning: the result cache failed' "$STAGES_DIR/cached.out")" -eq 1 ||
           fail "a read-only cache must print one warning: $(cat "$STAGES_DIR/cached.out")"
-        grep -qE "^ci-cd: warning: the result cache failed, and the gate goes on without it: $CACHE_DIR/read-only/results/[0-9a-f]{64}: EACCES" \
+        grep -qE "^ci-cd: warning: the result cache failed, and the gate goes on without it: $CACHE_DIR/read-only/results/[^:/]+: EACCES" \
           "$STAGES_DIR/cached.out" || fail "the warning must name the path and the error: $(cat "$STAGES_DIR/cached.out")"
         assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.includes('EACCES') && r.verdict === '$2'"
         unset CI_CD_DEPLOYMENT_CONFIG
@@ -3274,15 +3253,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     rm -rf "$YOUNG"
     # The directory of the entry of the stage $1 for the tree $2.
     entry_dir() {
-      node -e '
-        const fs = require("node:fs");
-        const path = require("node:path");
-        const [dir, stage, tree] = process.argv.slice(1);
-        for (const name of fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name))) {
-          const entry = JSON.parse(fs.readFileSync(path.join(dir, name, "entry.json"), "utf8"));
-          if (entry.stage === stage && entry.tree === tree) console.log(path.join(dir, name));
-        }
-      ' "$STORE" "$1" "$2"
+      entries "$1" "$2" dir
     }
 
     # bl's test step stores the passes of a tree, and the pre-push hook of the
@@ -3473,15 +3444,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
 
     # A stage that fails against a stored pass: one line names it with the
     # entry's host and time, gate.json lists it, and the entry is removed.
-    STORED_LINT=$(node -e '
-      const fs = require("node:fs");
-      const path = require("node:path");
-      const [dir, tree] = process.argv.slice(1);
-      for (const key of fs.readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name))) {
-        const entry = JSON.parse(fs.readFileSync(path.join(dir, key, "entry.json"), "utf8"));
-        if (entry.stage === "lint" && entry.tree === tree) console.log(JSON.stringify({ stage: "lint", key, environment: entry.environment, finished: entry.finished }));
-      }
-    ' "$STORE" "$FORCED_TREE")
+    STORED_LINT=$(entries lint "$FORCED_TREE" contradicted)
     v2_gate forced --force
     assert_code 1 "a forced gate whose lint fails against a stored pass"
     assert_gate_schema "$RESULT"
