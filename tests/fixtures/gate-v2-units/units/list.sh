@@ -8,7 +8,7 @@
 # directory that the run cannot remove at the place of the unit's <dir>.cached.
 set -eu
 if [ -n "${UNITS_LEFTOVER_CACHED:-}" ]; then
-  hash=$(printf '%s' "$UNITS_LEFTOVER_CACHED" | sha256sum | cut -c1-16)
+  hash=$(sh units/dir-name.sh "$UNITS_LEFTOVER_CACHED")
   for run in .git/ci-cd/gate/*.run-??????; do
     mkdir -p "$run/unit/units/$hash.cached/sub"
     : >"$run/unit/units/$hash.cached/sub/f"

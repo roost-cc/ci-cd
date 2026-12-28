@@ -2267,6 +2267,8 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   diff_cover_args() {
     sed -n "$1p" "${2:-$FAKE_DIFF_COVER_DIR}/args" | sed -E 's/[.]run-[A-Za-z0-9]{6}//g'
   }
+  # The arguments of a diff-cover run that counts every line: a comparison with git's empty tree.
+  EMPTY_TREE_COMPARE='--compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=..'
 
   # Full mode: every stage runs past the failed lint, in order; each skip prints its reason.
   v2_repo full gate-v2-full
@@ -2382,7 +2384,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     "$cov_reports $cov_options --compare-branch=$cov_base --format json:$(dirname "$RESULT")/coverage/changed.json" ||
     fail "the changed-line run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
   test "$(diff_cover_args 2)" = \
-    "$cov_reports $cov_options --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total.json" ||
+    "$cov_reports $cov_options $EMPTY_TREE_COMPARE --format json:$(dirname "$RESULT")/coverage/total.json" ||
     fail "the total run's arguments: $(cat "$FAKE_DIFF_COVER_DIR/args")"
   assert_file_exists "$(dirname "$RESULT")/coverage/total.json"
 
@@ -2433,7 +2435,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   assert_json "$RESULT" "r.coverage.changed_lines === 100"
   # With two reports, each one counts on its own too.
   test "$(diff_cover_args 3)" = \
-    "$(dirname "$RESULT")/unit/coverage.lcov $cov_options --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total-unit.json" ||
+    "$(dirname "$RESULT")/unit/coverage.lcov $cov_options $EMPTY_TREE_COMPARE --format json:$(dirname "$RESULT")/coverage/total-unit.json" ||
     fail "the unit report's own run: $(cat "$FAKE_DIFF_COVER_DIR/args")"
   test "$(diff_cover_args 4 | cut -d' ' -f1)" = "$(dirname "$RESULT")/integration/coverage.lcov" ||
     fail "the integration report's own run: $(cat "$FAKE_DIFF_COVER_DIR/args")"
@@ -3952,7 +3954,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   }
   # The unit directory of the unit $1 in the reports directory of RESULT.
   unit_dir() {
-    printf '%s/unit/units/%s' "$(dirname "$RESULT")" "$(printf '%s' "$1" | sha256sum | cut -c1-16)"
+    printf '%s/unit/units/%s' "$(dirname "$RESULT")" "$(sh "$ROOT/tests/fixtures/gate-v2-units/units/dir-name.sh" "$1")"
   }
   # The number of starts of the unit $1 in UNITS_MARKS.
   starts() {
@@ -4004,7 +4006,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   test "$(diff_cover_args 1 | cut -d' ' -f1-4)" = "$unit_reports $(dirname "$RESULT")/integration/coverage.lcov" ||
     fail "coverage must read each unit's report: $(cat "$FAKE_DIFF_COVER_DIR/args")"
   test "$(diff_cover_args 3)" = \
-    "$unit_reports --ignore-staged --ignore-unstaged --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total-unit.json" ||
+    "$unit_reports --ignore-staged --ignore-unstaged $EMPTY_TREE_COMPARE --format json:$(dirname "$RESULT")/coverage/total-unit.json" ||
     fail "the unit reports must count together: $(cat "$FAKE_DIFF_COVER_DIR/args")"
   test "$(wc -l <"$FAKE_DIFF_COVER_DIR/args")" -eq 4 || fail "diff-cover must run four times: $(cat "$FAKE_DIFF_COVER_DIR/args")"
   # When the units' reports together count no line, the stage fails.
