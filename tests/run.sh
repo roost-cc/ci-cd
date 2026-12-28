@@ -312,6 +312,16 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses_units inputs-file-up 'c.stages.unit.units.inputs.file = ".."' "stages.unit.units.inputs.file: $inside"
   refuses_units inputs-v8-absolute 'c.stages.unit.units.inputs = { v8_coverage: "/tmp/v8" }' \
     "stages.unit.units.inputs.v8_coverage: $inside"
+  # A pathspec of discovered or ignored stays inside the directory of .ci-cd.json:
+  # no pathspec magic, no absolute path and no .. segment.
+  pathspec='must be a glob inside the directory of .ci-cd.json, with no leading : or /, and no .. segment'
+  refuses_units discovered-magic 'c.stages.unit.units.discovered = [":(nosuchmagic)tests/**"]' \
+    "stages.unit.units.discovered[0]: $pathspec"
+  refuses_units discovered-top 'c.stages.unit.units.discovered = [":/**/*.sh"]' "stages.unit.units.discovered[0]: $pathspec"
+  refuses_units discovered-up 'c.stages.unit.units.discovered = ["../shared/*.js"]' \
+    "stages.unit.units.discovered[0]: $pathspec"
+  refuses_units ignored-absolute 'c.stages.unit.units.ignored = ["/tmp/*"]' "stages.unit.units.ignored[0]: $pathspec"
+  refuses_units ignored-up 'c.stages.unit.units.ignored = ["docs/../../x"]' "stages.unit.units.ignored[0]: $pathspec"
   # A name that only starts with two dots is inside the directory.
   node -e '
     const fs = require("node:fs");

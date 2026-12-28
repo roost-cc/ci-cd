@@ -296,6 +296,13 @@
       "minLength": 1,
       "not": { "type": "string", "pattern": "^/|(^|/)\\.\\.(/|$)" }
     },
+    "unit-pathspec": {
+      "title": "A git pathspec (with --glob-pathspecs) of files inside the directory of .ci-cd.json: no pathspec magic (a leading :), no leading /, and no .. segment.",
+      "description": "must be a glob inside the directory of .ci-cd.json, with no leading : or /, and no .. segment",
+      "type": "string",
+      "minLength": 1,
+      "not": { "type": "string", "pattern": "^[:/]|(^|/)\\.\\.(/|$)" }
+    },
     "units": {
       "title": "The units of a test stage: each one runs as a command of its own.",
       "description": "units sets list, command, concurrency, inputs, discovered, ignored and whole_tree",
@@ -330,12 +337,12 @@
         "discovered": {
           "title": "Git pathspecs, from the directory of .ci-cd.json: the files that a unit's inputs can name. May be empty.",
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "$ref": "#/$defs/unit-pathspec" }
         },
         "ignored": {
           "title": "Git pathspecs, from the directory of .ci-cd.json: the files that no unit reads. May be empty.",
           "type": "array",
-          "items": { "type": "string", "minLength": 1 }
+          "items": { "$ref": "#/$defs/unit-pathspec" }
         },
         "whole_tree": {
           "title": "The names of the units whose inputs are the whole tree. May be empty. The stage fails when it names a unit that list did not print.",

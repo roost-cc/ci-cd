@@ -813,8 +813,7 @@ are each one path:
   `CI_CD_UNIT`, the unit's name, and `CI_CD_UNIT_DIR`, a new, empty directory
   for this unit. The unit passes when the command exits 0 and leaves both
   reports.
-- `concurrency` is how many units run at the same time, a whole number above
-  0.
+- `concurrency` is how many units run at the same time, a whole number above 0.
 - `reports` names the unit's JUnit report and coverage report, as paths inside
   `CI_CD_UNIT_DIR`. `ci validate` refuses an absolute path and a path with a
   `..` segment, here and in `inputs`.
@@ -824,6 +823,9 @@ are each one path:
 - `discovered` and `ignored` are lists of git pathspecs, taken from the
   directory of `.ci-cd.json`. Each may be empty. `discovered` names the files
   that a unit's inputs can name; `ignored` names the files that no unit reads.
+  Each one is a glob inside that directory: `ci validate` refuses pathspec
+  magic (a leading `:`), a leading `/` and a `..` segment. A file outside the
+  directory stays common, whatever the lists match.
 - `whole_tree` lists the units whose inputs are the whole tree, for example a
   test that reads the source files as data. It may be empty. The stage fails,
   and no unit runs, when it names a unit that `list` did not print.

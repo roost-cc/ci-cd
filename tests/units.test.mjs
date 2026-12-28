@@ -80,16 +80,39 @@ describe('unitFiles', () => {
     assert.equal(filesOf(t, { ...FILES, 'app/docs/more.md': 'more\n' }).files.common, files.common);
   });
 
+  test('a file outside the directory of .ci-cd.json stays common whatever the pathspecs match', (t) => {
+    const outside = { ...FILES, 'shared/util.js': 'util\n' };
+    const pathspecs = ['../shared/*.js', ':(top)**/*.js', ':/**/*.js', '../**'];
+    for (const units of pathspecs.flatMap((spec) => [
+      { discovered: [spec], ignored: [] },
+      { discovered: [], ignored: [spec] },
+    ])) {
+      const { files } = filesOf(t, outside, units);
+      const changed = filesOf(t, { ...outside, 'shared/util.js': 'changed\n' }, units).files;
+      assert.notEqual(changed.common, files.common, JSON.stringify(units));
+    }
+  });
+
   test('no pathspec matches no file', (t) => {
     const { files } = filesOf(t, FILES, { discovered: [], ignored: [] });
-    assert.notEqual(filesOf(t, { ...FILES, 'app/lib/a.js': 'changed\n' }, { discovered: [], ignored: [] }).files.common, files.common);
+    assert.notEqual(
+      filesOf(t, { ...FILES, 'app/lib/a.js': 'changed\n' }, { discovered: [], ignored: [] }).files.common,
+      files.common,
+    );
   });
 
   test('tracked keeps the tracked paths, each once, from the directory of .ci-cd.json', (t) => {
     const { dir, files } = filesOf(t, FILES);
     const app = join(dir, 'app');
     assert.deepEqual(
-      files.tracked(['lib/b.js', join(app, 'lib/a.js'), './lib/a.js', 'lib/missing.js', '../README.md', '/elsewhere/x.js']),
+      files.tracked([
+        'lib/b.js',
+        join(app, 'lib/a.js'),
+        './lib/a.js',
+        'lib/missing.js',
+        '../README.md',
+        '/elsewhere/x.js',
+      ]),
       ['../README.md', 'lib/a.js', 'lib/b.js'],
     );
   });
