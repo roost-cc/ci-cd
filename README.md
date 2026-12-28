@@ -960,8 +960,9 @@ How a stage with units runs:
    `<stage>/units/<hash>.first/`. The fast mode never runs a unit again.
 6. The stage passes when every unit passed or was reused. Its `exit_code` is
    the exit code of the first unit, in the list's order, that failed, else 0;
-   it is `null` when the stage failed before a unit ran, and when every unit
-   was reused.
+   it is `null` when every unit was reused, and when an error stopped the
+   stage before each unit that had to run had its verdict and no unit
+   failed: for example before a unit ran, or before a unit's second run.
 
 The `coverage` stage reads the coverage report of each unit of this run,
 restored or new. Its

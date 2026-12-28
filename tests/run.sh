@@ -4081,6 +4081,20 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_gate_schema "$RESULT"
       assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests/b.test.sh::slow network', bug: 'BUG-12' }])"
       assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].units.map((u) => u.status + ':' + u.cache).join(' ') === 'pass:ran pass:ran fail:null'"
+      # c has no verdict and no unit failed, so the stage has no exit code.
+      assert_json "$RESULT" "r.stages[3].exit_code === null"
+    ) || exit 1
+    # An error before any unit starts leaves the stage with no exit code: the
+    # list makes the stage's directory read-only, so no unit's directory can
+    # be made.
+    (
+      export UNITS_LOCK_STAGE=1
+      units_gate --mode full
+      chmod -R u+w "$(dirname "$RESULT")/unit"
+      assert_code 1 "a unit stage whose first unit's directory cannot be made"
+      assert_gate_schema "$RESULT"
+      test ! -e "$UNITS_MARKS" || fail "no unit may start: $(cat "$UNITS_MARKS")"
+      assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].exit_code === null && r.stages[3].units.every((u) => u.cache === null)"
     ) || exit 1
   fi
   # A unit whose command exits 0 and leaves a report missing fails, and the
@@ -4624,6 +4638,9 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     (
       export UNITS_FAIL=tests/b.test.sh UNITS_FIRST_TAKEN=tests/b.test.sh
       cached_gate 'a gate stopped before the rerun of b' 1
+      # b's first run exited 1, but b has no verdict, and a and c passed: the
+      # stage has no exit code.
+      assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].exit_code === null"
     ) || exit 1
     test "$(unit_entries)" = 2 || fail "the stopped gate must store the passes of a and c: $(unit_entries)"
     cached_gate 'the gate after the stopped gate'
@@ -4674,6 +4691,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       test "$(grep -c '^start ' "$UNITS_MARKS")" = 1 && test "$(starts tests/a.test.sh)" = 1 ||
         fail "only a must start: $(cat "$UNITS_MARKS")"
       assert_json "$RESULT" "r.stages[3].status === 'fail' && JSON.stringify(r.stages[3].units.map((u) => u.cache)) === '[\"ran\",null,null]'"
+      assert_json "$RESULT" "r.stages[3].exit_code === null"
       assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT"
       "$ROOT/bin/ci" stats --json >|"$STAGES_DIR/units-stats.json"
       node -e '

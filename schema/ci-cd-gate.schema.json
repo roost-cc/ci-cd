@@ -136,7 +136,7 @@
           "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }]
         },
         "exit_code": {
-          "title": "The exit code the stage's commands, or its built-in check, ended with; null when none did, as for a stage with units whose every unit was reused.",
+          "title": "The exit code the stage's commands, or its built-in check, ended with; null when none did, as for a stage with units whose every unit was reused, or that an error stopped before each unit had its verdict and no unit failed.",
           "anyOf": [{ "type": "integer" }, { "type": "null" }]
         },
         "reran": {

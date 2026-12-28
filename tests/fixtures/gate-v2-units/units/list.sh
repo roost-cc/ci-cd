@@ -6,7 +6,15 @@
 #   twice  prints tests/a.test.sh twice
 # UNITS_LEFTOVER_CACHED names a unit: in the run's directory, the list puts a
 # directory that the run cannot remove at the place of the unit's <dir>.cached.
+# UNITS_LOCK_STAGE set: in the run's directory, the list makes the unit
+# stage's directory read-only, so no unit's directory can be made.
 set -eu
+if [ -n "${UNITS_LOCK_STAGE:-}" ]; then
+  for run in .git/ci-cd/gate/*.run-??????; do
+    mkdir -p "$run/unit"
+    chmod a-w "$run/unit"
+  done
+fi
 if [ -n "${UNITS_LEFTOVER_CACHED:-}" ]; then
   hash=$(sh units/dir-name.sh "$UNITS_LEFTOVER_CACHED")
   for run in .git/ci-cd/gate/*.run-??????; do
