@@ -287,7 +287,11 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   `HEAD` in the checkout that the stages run in (`HEAD^{tree}`), the mode, and
   the run's `--target` and `--platform`. A change to any tracked file, also
   `.ci-cd.json` or a lockfile, gives a new key. Two commits with the same tree
-  share their entries. Nothing outside the repo is in the key.
+  share their entries. Nothing outside the repo is in the key. The key does
+  not name the config file, so the cache assumes one config per repo: a run
+  that reads another config (`--config`, or a `.ci-cd.json` below the repo's
+  top) on a tree that the cache holds can reuse a pass of the other config's
+  commands. A run must not do that.
 - **What is stored.** `lint`, `typecheck`, `unit`, `integration` and `e2e`,
   when they are not skipped. Only a pass is stored, with the stage's seconds,
   its flakes and quarantined tests, and a test stage's collected reports. A
@@ -728,6 +732,12 @@ see
 from another checkout location. Relative config paths, action
 `working_directory` values, and artifact paths are resolved from that consumer
 root.
+
+The result cache assumes one config per repo: its key does not name the config
+file (see [The result cache](#the-result-cache)). So on a tree that the cache
+holds, a run must not read another config, with `--config` or with a
+`--working-directory` below the repo's top that holds its own `.ci-cd.json`.
+Such a run can reuse a pass that a run of the other config stored.
 
 ## Checking One Commit
 
