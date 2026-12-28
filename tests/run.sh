@@ -4507,6 +4507,43 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_started 'the gate after a contradicted unit pass was removed' 'tests/a.test.sh '
     assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
 
+    # An error that stops the unit stage before a rerun stops no unit's
+    # accounting. In a forced gate, a fails twice, b fails and cannot keep its
+    # first run, so its rerun never starts: a's failure still removes a's
+    # pass, and b, which has no verdict, keeps its own.
+    (
+      export CI_CD_FORCE=1 UNITS_FAIL_FORCED=tests/a.test.sh UNITS_FAIL=tests/b.test.sh UNITS_FIRST_TAKEN=tests/b.test.sh
+      cached_gate 'a forced gate stopped before the rerun of b' 1
+      assert_contains "$STAGES_DIR/units.out" 'ENOTEMPTY'
+      assert_json "$RESULT" "r.contradicted.length === 1 && r.contradicted[0].unit === 'tests/a.test.sh'"
+    ) || exit 1
+    test "$(unit_entries)" = 2 || fail "the stopped forced gate must remove only a's pass: $(unit_entries)"
+    cached_gate 'the gate after the stopped forced gate'
+    assert_started 'the gate after the stopped forced gate' 'tests/a.test.sh '
+    # The same error, in a gate whose cache holds no unit of the tree: a and c
+    # passed, and each pass is stored.
+    node "$ROOT/tests/cache-entries.mjs" "$UNITS_STORE/results" unit "$tree" drop >/dev/null
+    (
+      export UNITS_FAIL=tests/b.test.sh UNITS_FIRST_TAKEN=tests/b.test.sh
+      cached_gate 'a gate stopped before the rerun of b' 1
+    ) || exit 1
+    test "$(unit_entries)" = 2 || fail "the stopped gate must store the passes of a and c: $(unit_entries)"
+    cached_gate 'the gate after the stopped gate'
+    assert_started 'the gate after the stopped gate' 'tests/b.test.sh '
+    # A stage that the same error stops counts the seconds of its reused
+    # units: after a change to b, a is reused, and the stage and its record
+    # count the seconds that a saved.
+    (
+      export UNITS_FAIL=tests/b.test.sh UNITS_FIRST_TAKEN=tests/b.test.sh
+      (cd "$UNITS_REPO" && echo "# stopped" >>tests/b.test.sh)
+      git_commit "$UNITS_REPO" 'a change to b before a stopped gate'
+      cached_gate 'a gate that reuses a and stops before the rerun of b' 1
+      assert_started 'a gate that reuses a and stops before the rerun of b' 'tests/b.test.sh tests/c.test.sh '
+      assert_json "$RESULT" "r.stages[3].units[0].cache === 'reused' && r.stages[3].units[0].saved_seconds > 0 &&
+        r.stages[3].saved_seconds === r.stages[3].units[0].saved_seconds"
+      assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT"
+    ) || exit 1
+
     # The setup that waits for the first unit runs before the unit stage
     # starts: its lines come first, and its time is not in the unit stage's
     # seconds. A stage goes in a check record's steps when its first line
@@ -4550,6 +4587,20 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
         }
       ' "$STAGES_DIR/units-stats-before.json" "$STAGES_DIR/units-stats.json" ||
         fail "ci stats must count only the unit that started"
+      # An error of the pool stops no unit's accounting either. Each unit's
+      # pass is stored first. Then, in a forced gate, a fails with no rerun,
+      # and b stops the stage before c starts: a's failure still removes a's
+      # pass.
+      cached_gate 'the gate that stores each unit before a stopped forced gate'
+      (
+        export CI_CD_FORCE=1 UNITS_NO_COVERAGE=tests/a.test.sh UNITS_LOCK=tests/b.test.sh
+        covered 100 100
+        units_gate --mode full
+        chmod u+w "$(dirname "$(unit_dir tests/b.test.sh)")"
+        assert_code 1 'a forced gate in which a fails and b stops the stage'
+        assert_gate_schema "$RESULT"
+        assert_json "$RESULT" "r.contradicted.length > 0 && r.contradicted.every((u) => u.unit === 'tests/a.test.sh')"
+      ) || exit 1
     fi
   ) || exit 1
 
