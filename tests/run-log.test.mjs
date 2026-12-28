@@ -1,24 +1,19 @@
 // The run log (lib/run-log.mjs): the record of a gate result, its append, the
 // read of a log, and the totals for each repo and entry point.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import { appendRecord, formatTotals, readRunLog, runRecord, totals } from '../lib/run-log.mjs';
 import { RunnerError } from '../lib/runner-error.mjs';
 import { validateRunRecord } from '../lib/schemas.mjs';
+import { tempDir as tempDirWithPrefix } from './temp-dir.mjs';
 
 const SHA = 'a'.repeat(40);
 const TREE = 'b'.repeat(40);
 
-/** A temp dir removed after the test. */
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'ci-cd-run-log-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+const tempDir = (t) => tempDirWithPrefix(t, 'ci-cd-run-log-');
 
 function stage(name, fields = {}) {
   return {
@@ -148,6 +143,33 @@ describe('appendRecord', () => {
     assert.ok(readFileSync(path, 'utf8').endsWith('\n'));
   });
 
+  test('runs that append long records at the same time each leave one whole record', async (t) => {
+    const dir = tempDir(t);
+    // A record longer than one write: Node writes it in parts.
+    const long = (index) => record('app', `${index}${'\u0001'.repeat(100_000)}`);
+    const failures = [];
+    await Promise.all(
+      Array.from({ length: 8 }, (_, index) => appendRecord(dir, long(index), (path, error) => failures.push(error))),
+    );
+    assert.deepEqual(failures, []);
+    const { records, skipped } = await readRunLog(dir);
+    assert.equal(skipped, 0);
+    assert.deepEqual(records.map((item) => item.entry_point[0]).sort(), ['0', '1', '2', '3', '4', '5', '6', '7']);
+    assert.deepEqual(readdirSync(dir), ['app.jsonl']);
+  });
+
+  test('a run whose append fails part way costs only its own record, also among runs that append at once', async (t) => {
+    const dir = tempDir(t);
+    // The failed append: a partial record with no newline.
+    writeFileSync(join(dir, 'app.jsonl'), '{"schema":"ci-cd-run/v1","fin');
+    await Promise.all(
+      ['hook', 'bl', 'command'].map((entry) => appendRecord(dir, record('app', entry), () => assert.fail())),
+    );
+    const { records, skipped } = await readRunLog(dir);
+    assert.equal(skipped, 1);
+    assert.deepEqual(records.map((item) => item.entry_point).sort(), ['bl', 'command', 'hook']);
+  });
+
   test('keeps a repo name with a slash inside the directory', async (t) => {
     const dir = tempDir(t);
     await appendRecord(dir, record('../a/b', 'hook'), () => assert.fail('no failure'));
@@ -170,7 +192,8 @@ describe('appendRecord', () => {
 describe('readRunLog', () => {
   test('reads every .jsonl file, and skips a line that is not JSON or not a record', async (t) => {
     const dir = tempDir(t);
-    const lines = (...records) => records.map((item) => `${typeof item === 'string' ? item : JSON.stringify(item)}\n`).join('');
+    const lines = (...records) =>
+      records.map((item) => `${typeof item === 'string' ? item : JSON.stringify(item)}\n`).join('');
     writeFileSync(join(dir, 'a.jsonl'), lines(record('a', 'hook'), '{ not json', record('a', 'bl')));
     writeFileSync(join(dir, 'b.jsonl'), `${lines(record('b', 'hook'), { schema: 'ci-cd-run/v1' })}\n`);
     writeFileSync(join(dir, 'notes.txt'), lines('not a log'));
@@ -193,6 +216,20 @@ describe('readRunLog', () => {
     await assert.rejects(readRunLog(dir), failsWith(`stats: cannot read the run log ${join(dir, 'x.jsonl')}: EISDIR`));
   });
 
+  test('skips a record whose finished has the shape of a time but is no real time', async (t) => {
+    const dir = tempDir(t);
+    const impossible = ['2025-19-00T99:00:00.000Z', '2025-02-31T00:00:00.000Z'];
+    const lines = [...impossible.map((finished) => record('a', 'hook', finished)), record('a', 'bl')];
+    writeFileSync(join(dir, 'a.jsonl'), lines.map((item) => `${JSON.stringify(item)}\n`).join(''));
+    const { records, skipped } = await readRunLog(dir);
+    assert.equal(skipped, 2);
+    assert.deepEqual(
+      records.map((item) => item.entry_point),
+      ['bl'],
+    );
+    assert.deepEqual(totals(records, { since: new Date('2030-01-01T00:00:00.000Z') }), []);
+  });
+
   test('has no record and skips none when the directory is missing', async (t) => {
     assert.deepEqual(await readRunLog(join(tempDir(t), 'none')), { records: [], skipped: 0 });
   });
@@ -209,8 +246,24 @@ describe('totals', () => {
   test('adds up the runs, the stages that ran and were reused, and their seconds, for each repo and entry point', () => {
     assert.deepEqual(totals(records), [
       { repo: 'a', entry_point: 'bl', runs: 1, stages_ran: 2, seconds_ran: 6.5, stages_reused: 1, seconds_saved: 30.2 },
-      { repo: 'a', entry_point: 'hook', runs: 2, stages_ran: 4, seconds_ran: 13, stages_reused: 2, seconds_saved: 60.4 },
-      { repo: 'b', entry_point: 'hook', runs: 1, stages_ran: 2, seconds_ran: 6.5, stages_reused: 1, seconds_saved: 30.2 },
+      {
+        repo: 'a',
+        entry_point: 'hook',
+        runs: 2,
+        stages_ran: 4,
+        seconds_ran: 13,
+        stages_reused: 2,
+        seconds_saved: 60.4,
+      },
+      {
+        repo: 'b',
+        entry_point: 'hook',
+        runs: 1,
+        stages_ran: 2,
+        seconds_ran: 6.5,
+        stages_reused: 1,
+        seconds_saved: 30.2,
+      },
     ]);
   });
 
