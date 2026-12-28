@@ -319,7 +319,8 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   tree: once a stage, `setup` too, changes the checkout, no later stage is
   reused or stored in that run.
 - **`setup`** is never stored. It runs directly before the first stored stage
-  that must run. In a forced run, and in a run that does not use the cache,
+  that must run, or before the first unit that must run (see
+  [Units in the cache](#units-in-the-cache)). In a forced run, and in a run that does not use the cache,
   every stored stage must run, so `setup` always runs. When every stored stage is
   reused or skipped, `setup` does not run: its status is `skip`, with the reason
   `no stored stage had to run: each one was reused or skipped`. The fast
@@ -394,6 +395,100 @@ stays. The line of a removed pass names the pass that the removal took. The sche
 [`schema/ci-cd-cache.schema.json`](schema/ci-cd-cache.schema.json). A
 coverage report must name the repo's files by a path relative to the repo, so
 that another checkout can use it.
+
+#### Units in the cache
+
+A test stage with [units](#units) has no entry of its own: the cache stores a
+pass for each unit, and a unit runs again only when a commit changes a file
+that the unit reads. Each tracked file of the tree is in exactly one of three
+classes, for each stage with units:
+
+1. **Common:** an input of every unit of the stage. The class holds
+   `.ci-cd.json`, the quarantine list, the files of `setup.lockfiles`, each
+   tracked file outside the directory of `.ci-cd.json`, and each tracked file
+   that matches neither `discovered` nor `ignored`.
+2. **Discovered:** a file that matches `units.discovered`. It is an input of a
+   unit only when the unit's inputs name it. List here the kinds of file that
+   the units' inputs can see, for example `**/*.js` for V8 coverage.
+3. **Ignored:** a file that matches `units.ignored` and not
+   `units.discovered`. It is an input of a unit only when the unit's inputs
+   name it. List here the files that no unit reads, for example `**/*.md`.
+
+The names of the discovered files, without their content, are a common input
+too. So a commit that adds, deletes or renames a discovered file runs every
+unit: a unit that lists a directory and loads what it finds may read the new
+file, which no stored inputs name. A file that a unit reads and its inputs
+cannot see, such as a file read inside a container or a generated file that
+git ignores, must stay common: keep its sources out of `discovered`. A unit
+that reads discovered files as data, such as a test that scans the source
+files, goes in `units.whole_tree`.
+
+**The inputs file.** `units.inputs.file` names a JSON file inside
+`CI_CD_UNIT_DIR` that the unit's command writes. Its schema is
+[`schema/ci-cd-inputs.schema.json`](schema/ci-cd-inputs.schema.json):
+
+```json
+{ "schema": "ci-cd-inputs/v1", "files": ["lib/a.js", "/abs/path/to/repo/lib/b.js"] }
+```
+
+A path is absolute, or taken from the directory of `.ci-cd.json`; both name
+the same file. The run keeps each path that git tracks in the tree, once, and
+drops the others. A dependency under `node_modules` is covered by the
+lockfiles, which are common.
+
+**The key.** Each unit has an id: the SHA-256 of the JSON text of
+`{ "format": 2, "project", "stage", "unit", "mode", "target", "platform" }`,
+with `project` from `.ci-cd.json`. The common hash is the SHA-256 of the JSON
+text of the common files, each with git's hash of its content, and of the
+names of the discovered files, both in path order. A unit's key is the SHA-256
+of the JSON text of `{ "format": 2, "id", "common", "files" }`, where `files`
+holds each path of the unit's inputs with git's hash of its content in this
+tree, or `null` when the tree has no such file. A unit of `whole_tree`, and a
+unit whose command left no valid inputs file (none, or one that the schema
+refuses), has the key of the whole tree instead,
+`{ "format": 2, "id", "tree" }`: it runs again after any commit. The run
+prints one line for a stage that has a unit with no valid inputs, with each
+such unit and why:
+
+```text
+ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (it wrote no inputs file): each one is stored under the tree's key, and runs again after any commit
+```
+
+**The lists.** The inputs are known only after a unit ran. So the cache keeps
+each list of inputs that a unit's runs produced, as the file
+`<location>/units/<unit id>/<SHA-256 of its text>.json`, in the
+`ci-cd-inputs/v1` form with paths from the directory of `.ci-cd.json`.
+
+1. **Lookup.** Before any unit of the stage runs, the run looks up each unit.
+   For each list of the unit, the most recently used first, it makes the key
+   from this tree's hashes and reads that entry; then it reads the entry of
+   the tree's key. The first entry that it finds is the unit's pass. The
+   unit's reports are restored into its directory, where its command would
+   write them, and the run marks the entry and the list as used. A forced run
+   looks up nothing.
+2. **Setup.** When a unit must run, `setup` runs (if it waits) after the
+   lookup and before the first unit. When every unit and every stored stage
+   is reused or skipped, `setup` does not run.
+3. **Store.** After the units ran, the run stores the pass of each unit that
+   ran and passed, with its two reports: it reads the unit's inputs file,
+   writes the list if it is new, and stores the pass under the key. Its
+   `entry.json` holds `unit`, the unit's name. As for a stage, nothing is
+   stored after a failed `setup`, and nothing when the checkout changed during
+   the run; the run prints one line that says why.
+4. **Removal.** A run that stored an entry also removes each list that no run
+   used for `cache.keep_days` days, and the directory of a unit that is then
+   empty.
+
+In `gate.json`, a reused unit has `cache: "reused"`, `seconds` 0 and
+`saved_seconds`, the seconds of the run that stored it. The stage's `cache` is
+`reused` when every unit was reused and `ran` otherwise, its `saved_seconds`
+is the sum over the reused units (`null` when none was reused), and its `from`
+is `null`. Its `seconds` is the time that the stage took, also when every unit
+was reused. For each stage with units, the run starts `git ls-tree -r` at most
+once and `git ls-files` at most twice, whatever the number of units.
+
+With `units.inputs.v8_coverage`, this `ci-cd` reads no inputs: each unit is
+stored under the tree's key, and the line above names it.
 
 #### The run log
 
@@ -733,10 +828,10 @@ are each one path:
   test that reads the source files as data. It may be empty. The stage fails,
   and no unit runs, when it names a unit that `list` did not print.
 
-The gate does not yet read `inputs`, `discovered`, `ignored` and `whole_tree`
-to reuse the pass of one unit: it runs every unit of the stage in each run,
-and stores no pass of a stage with units. A stage without `units` is stored
-and reused as before (see [The result cache](#the-result-cache)). A `ci-cd`
+With a deployment config, the result cache stores a pass for each unit and
+reuses it, by `inputs`, `discovered`, `ignored` and `whole_tree` (see
+[Units in the cache](#units-in-the-cache)). A stage without `units` is stored
+and reused as a whole (see [The result cache](#the-result-cache)). A `ci-cd`
 from before units refuses a `.ci-cd.json` that sets `units`.
 
 How a stage with units runs:
@@ -744,7 +839,9 @@ How a stage with units runs:
 1. The gate runs `list` and checks its names. The tools of `list` and of
    `command`, and the stage's `required_tools` and `required_env`, are checked
    once for the stage.
-2. The units run, `concurrency` at a time. Each unit's directory is
+2. With the cache, the gate looks up each unit, and a unit with a stored pass
+   does not run (see [Units in the cache](#units-in-the-cache)). The other
+   units run, `concurrency` at a time. Each unit's directory is
    `<stage>/units/<first 16 hex digits of the SHA-256 of the unit's name>/` in
    the reports directory, and it is the unit's `CI_CD_UNIT_DIR`.
 3. The gate holds each unit's output back. For a unit that passes, it prints
@@ -761,11 +858,12 @@ How a stage with units runs:
    after the other units have ended and with no other unit beside it. The
    second run decides. The first run's directory stays beside it, as
    `<stage>/units/<hash>.first/`. The fast mode never runs a unit again.
-6. The stage passes when every unit passed. Its `exit_code` is the exit code
+6. The stage passes when every unit passed or was reused. Its `exit_code` is the exit code
    of the first unit, in the list's order, that failed, else 0; it is `null`
    when the stage failed before a unit ran.
 
-The `coverage` stage reads the coverage report of each unit of this run. Its
+The `coverage` stage reads the coverage report of each unit of this run,
+restored or new. Its
 rule that a report must count a line applies to the reports of the units of
 one stage together, in one `diff-cover` run, `coverage/total-<stage>.json`:
 one unit, such as one test file, may cover no counted line.

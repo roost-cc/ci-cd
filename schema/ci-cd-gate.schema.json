@@ -140,15 +140,15 @@
           "type": "boolean"
         },
         "cache": {
-          "title": "reused: the stage did not run, and its stored pass counts. ran: a stage that the cache stores ran. null: a stage that is never stored, or that did not run.",
+          "title": "reused: the stage did not run, and its stored pass counts; for a stage with units, every unit was reused. ran: a stage that the cache stores ran. null: a stage that is never stored, or that did not run.",
           "anyOf": [{ "enum": ["reused", "ran"] }, { "type": "null" }]
         },
         "saved_seconds": {
-          "title": "A reused stage: the seconds of the run that stored it. null otherwise.",
+          "title": "A reused stage: the seconds of the run that stored it. A stage with units: the sum over its reused units, null when none was reused. null otherwise.",
           "$ref": "#/$defs/stage/properties/seconds"
         },
         "from": {
-          "title": "A reused stage: the run that stored it. null otherwise.",
+          "title": "A reused stage: the run that stored it. null otherwise, and for a stage with units.",
           "anyOf": [{ "$ref": "#/$defs/from" }, { "type": "null" }]
         },
         "units": {

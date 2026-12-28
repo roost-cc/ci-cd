@@ -2,7 +2,10 @@
 # The command of one unit of the unit stage. It appends `start <unit> <dir>` and
 # then `end <unit>` to the file $UNITS_MARKS, with $UNITS_SLEEP seconds (default
 # 0.3) between them, prints one line to stdout and one to stderr, and writes
-# junit.xml and coverage.lcov into $CI_CD_UNIT_DIR. Its test IDs are
+# junit.xml and coverage.lcov into $CI_CD_UNIT_DIR. Its inputs file,
+# inputs.json there, names the unit's own file twice, as an absolute path and
+# as a path from the directory of .ci-cd.json, and a file that git does not
+# track. Its test IDs are
 # <unit>::works and <unit>::slow network. It exits 1 when a test failed:
 #   UNITS_FAIL         the unit it names fails "works" on every run
 #   UNITS_FLAKY        the unit it names fails "works" while the file
@@ -10,6 +13,10 @@
 #   UNITS_QUARANTINED  the unit it names fails only "slow network"
 #   UNITS_HANG         set: each unit sleeps 30.5151 s after its start line
 #   UNITS_NO_COVERAGE  the unit it names passes and writes no coverage.lcov
+#   UNITS_NO_INPUTS    the unit it names writes no inputs file
+#   UNITS_BAD_INPUTS   the unit it names writes an inputs file without files
+#   UNITS_DIRTY        the unit it names writes the untracked file dirty.txt
+#                      into the checkout
 set -eu
 marks=${UNITS_MARKS:-/dev/null}
 printf 'start %s %s\n' "$CI_CD_UNIT" "$CI_CD_UNIT_DIR" >>"$marks"
@@ -42,5 +49,14 @@ testcase() {
 if [ "$CI_CD_UNIT" != "${UNITS_NO_COVERAGE:-}" ]; then
   printf 'SF:%s\nend_of_record\n' "$CI_CD_UNIT" >"$CI_CD_UNIT_DIR/coverage.lcov"
 fi
+case "$CI_CD_UNIT" in
+  "${UNITS_NO_INPUTS:-}") ;;
+  "${UNITS_BAD_INPUTS:-}") printf '{ "schema": "ci-cd-inputs/v1" }\n' >"$CI_CD_UNIT_DIR/inputs.json" ;;
+  *)
+    printf '{ "schema": "ci-cd-inputs/v1", "files": ["%s/%s", "%s", "tests/not-tracked.txt"] }\n' \
+      "$PWD" "$CI_CD_UNIT" "$CI_CD_UNIT" >"$CI_CD_UNIT_DIR/inputs.json"
+    ;;
+esac
+if [ "$CI_CD_UNIT" = "${UNITS_DIRTY:-}" ]; then : >dirty.txt; fi
 printf 'end %s\n' "$CI_CD_UNIT" >>"$marks"
 [ "$works" = pass ] && [ "$slow" = pass ]

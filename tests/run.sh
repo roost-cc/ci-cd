@@ -4080,8 +4080,10 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     test "$(grep -c '^start ' "$UNITS_MARKS")" = 2 || fail "an interrupted gate must start no other unit: $(cat "$UNITS_MARKS")"
   ) || exit 1
 
-  # A second gate of the same tree runs every unit again, and stores no entry
-  # for the stage with units; lint is stored and reused as before.
+  # The result cache stores a pass for each unit, under a key made from the
+  # files that the unit's inputs file names, and a unit runs again only when a
+  # commit changes one of them or a file that every unit reads. Each unit's
+  # inputs file names the unit's own file in tests/ (units/unit.sh).
   (
     mkdir -p "$STAGES_DIR/units-cache"
     printf '{ "releaseAge": "7 days" }\n' >"$STAGES_DIR/units-cache/policy.json"
@@ -4089,22 +4091,210 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       >"$STAGES_DIR/units-cache/config.json"
     CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/units-cache/config.json"
     export CI_CD_DEPLOYMENT_CONFIG
-    printf 'out/\n' >"$STAGES_DIR/units/.gitignore"
-    git_commit "$STAGES_DIR/units" ignore-reports
-    tree=$(git -C "$STAGES_DIR/units" rev-parse 'HEAD^{tree}')
-    for run in first second; do
+    UNITS_STORE="$STAGES_DIR/units-cache/store"
+    UNITS_REPO="$STAGES_DIR/units"
+    printf 'out/\n' >"$UNITS_REPO/.gitignore"
+    git_commit "$UNITS_REPO" ignore-reports
+    # Runs a full gate that must exit $2 (default 0), as $1 says. STARTED is
+    # the units that started, in name order, each followed by a space.
+    cached_gate() {
       covered 100 100
       units_gate --mode full
-      assert_code 0 "the $run gate of a tree with units"
+      assert_code "${2:-0}" "$1"
       assert_gate_schema "$RESULT"
-      test "$(grep -c '^start ' "$UNITS_MARKS")" = 3 || fail "the $run gate must run every unit: $(cat "$UNITS_MARKS")"
-      assert_json "$RESULT" "r.cache.status === 'on' && r.stages[3].cache === 'ran' && r.stages[3].units.every((u) => u.cache === 'ran')"
-      test "$(node "$ROOT/tests/cache-entries.mjs" "$STAGES_DIR/units-cache/store/results" unit "$tree" count)" = 0 ||
-        fail "the $run gate must store no entry for a stage with units"
-      test "$(node "$ROOT/tests/cache-entries.mjs" "$STAGES_DIR/units-cache/store/results" lint "$tree" count)" = 1 ||
-        fail "the $run gate must store lint"
+      STARTED=$(grep '^start ' "$UNITS_MARKS" 2>/dev/null | cut -d' ' -f2 | sort | tr '\n' ' ' || true)
+    }
+    # The units that started must be $2, as STARTED gives them, in the gate $1.
+    assert_started() {
+      test "$STARTED" = "$2" || fail "$1 must start the units '$2', not '$STARTED': $(cat "$STAGES_DIR/units.out")"
+    }
+    ALL='tests/a.test.sh tests/b.test.sh tests/c.test.sh '
+    # Commits the change that the shell command $2 makes in the repo, as $1,
+    # and runs a gate that must start the units $3.
+    after_commit() {
+      (cd "$UNITS_REPO" && eval "$2")
+      git_commit "$UNITS_REPO" "$1"
+      cached_gate "the gate after $1"
+      assert_started "the gate after $1" "$3"
+    }
+    # Each list of inputs in the cache as `<first file>:<number of files>`, in order.
+    lists() {
+      node -e '
+        const fs = require("node:fs"), path = require("node:path");
+        const dir = process.argv[1];
+        const lists = fs.readdirSync(dir).flatMap((id) =>
+          fs.readdirSync(path.join(dir, id)).map((name) => JSON.parse(fs.readFileSync(path.join(dir, id, name), "utf8")).files));
+        console.log(lists.map((files) => files[0] + ":" + files.length).sort().join(" "));
+      ' "$UNITS_STORE/units"
+    }
+
+    # The first gate runs every unit and stores each pass. A path that git
+    # does not track is dropped, and the absolute path and the relative path of
+    # one file make one item. A unit of whole_tree (c) keeps no list.
+    cached_gate "the first gate of a tree with units"
+    assert_started "the first gate" "$ALL"
+    assert_json "$RESULT" "r.cache.status === 'on' && r.stages[3].cache === 'ran' && r.stages[3].units.every((u) => u.cache === 'ran')"
+    assert_json "$RESULT" "r.stages[3].saved_seconds === null && r.stages[3].from === null"
+    cp "$RESULT" "$STAGES_DIR/units-first.json"
+    tree=$(git -C "$UNITS_REPO" rev-parse 'HEAD^{tree}')
+    test "$(node "$ROOT/tests/cache-entries.mjs" "$UNITS_STORE/results" unit "$tree" count)" = 3 ||
+      fail "the first gate must store a pass for each unit"
+    node "$ROOT/tests/cache-entries.mjs" "$UNITS_STORE/results" unit "$tree" dir | while read -r entry; do
+      assert_json "$entry/entry.json" "r.unit.startsWith('tests/') && r.stage === 'unit' && r.tree === '$tree'"
     done
-    assert_json "$RESULT" "r.stages[1].cache === 'reused' && r.stages[4].cache === 'reused'"
+    test "$(lists)" = 'tests/a.test.sh:1 tests/b.test.sh:1' || fail "the lists of inputs: $(lists)"
+
+    # A second gate of the same tree starts no unit command and no setup; each
+    # unit's reports are restored into its directory, and coverage reads them.
+    cached_gate "the second gate of a tree with units"
+    test ! -e "$UNITS_MARKS" || fail "the second gate must start no unit: $(cat "$UNITS_MARKS")"
+    assert_stages "$RESULT" 'setup:skip lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:pass vulns:pass'
+    node -e '
+      const fs = require("node:fs");
+      const [now, first] = process.argv.slice(1).map((file) => JSON.parse(fs.readFileSync(file, "utf8")));
+      const stage = now.stages[3];
+      const ran = first.stages[3];
+      const sum = Math.round(ran.units.reduce((total, unit) => total + unit.seconds, 0) * 10) / 10;
+      const ok = stage.status === "pass" && stage.cache === "reused" && stage.from === null && stage.saved_seconds === sum &&
+        stage.units.every((unit, index) => unit.status === "pass" && unit.cache === "reused" && unit.seconds === 0 &&
+          unit.saved_seconds === ran.units[index].seconds && unit.reran === false) &&
+        JSON.stringify(now.coverage) === JSON.stringify(first.coverage);
+      if (!ok) {
+        console.error(JSON.stringify(stage));
+        process.exit(1);
+      }
+    ' "$RESULT" "$STAGES_DIR/units-first.json" || fail "the second gate must reuse each unit"
+    for unit in tests/a.test.sh tests/b.test.sh tests/c.test.sh; do
+      grep -qF "ci-cd: unit $unit: reused: it passed in " "$STAGES_DIR/units.out" || fail "the unit $unit must print its reused line"
+      assert_contains "$(unit_dir "$unit")/coverage.lcov" "SF:$unit"
+      assert_contains "$(unit_dir "$unit")/junit.xml" "classname=\"$unit\""
+    done
+    unit_reports="$(unit_dir tests/a.test.sh)/coverage.lcov $(unit_dir tests/b.test.sh)/coverage.lcov $(unit_dir tests/c.test.sh)/coverage.lcov"
+    test "$(diff_cover_args 1 | cut -d' ' -f1-3)" = "$unit_reports" ||
+      fail "coverage must read each restored unit report: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+
+    # From here, only the unit stage is stored, and no unit is of whole_tree.
+    # A change to .ci-cd.json runs every unit.
+    after_commit 'a config with no whole_tree' \
+      "node -e 'const fs = require(\"node:fs\"); const c = JSON.parse(fs.readFileSync(\".ci-cd.json\", \"utf8\"));
+        c.stages.lint = { skip: \"none\" }; c.stages.integration = { skip: \"none\" }; c.stages.unit.units.whole_tree = [];
+        fs.writeFileSync(\".ci-cd.json\", JSON.stringify(c, null, 2))'" \
+      "$ALL"
+    assert_stages "$RESULT" 'setup:pass lint:skip typecheck:skip unit:pass integration:skip e2e:skip coverage:pass vulns:pass'
+
+    # A change to a discovered file that only the inputs of a name runs a, and
+    # setup before it; b and c are reused.
+    after_commit 'a change to a' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh '
+    assert_stages "$RESULT" 'setup:pass lint:skip typecheck:skip unit:pass integration:skip e2e:skip coverage:pass vulns:pass'
+    assert_json "$RESULT" "r.stages[3].cache === 'ran' && r.stages[3].units.map((u) => u.cache).join(' ') === 'ran reused reused'"
+    assert_json "$RESULT" "r.stages[3].saved_seconds === Math.round((r.stages[3].units[1].saved_seconds + r.stages[3].units[2].saved_seconds) * 10) / 10"
+
+    # A change to an ignored file runs no unit and no setup.
+    after_commit 'a change to an ignored file' 'echo changed >>app/README.md' ''
+    assert_stages "$RESULT" 'setup:skip lint:skip typecheck:skip unit:pass integration:skip e2e:skip coverage:pass vulns:pass'
+    assert_json "$RESULT" "r.stages[3].cache === 'reused'"
+    assert_not_contains 'stage-ran-setup' "$STAGES_DIR/units.out"
+
+    # A change to a file that matches neither list, to the quarantine list, or
+    # to a lockfile runs every unit, also when the lockfile matches ignored.
+    after_commit 'a change to a file of neither list' 'echo "# changed" >>units/list.sh' "$ALL"
+    after_commit 'a change to the quarantine list' \
+      "printf '%s\n' '{ \"version\": 1, \"tests\": [{ \"id\": \"tests/b.test.sh::slow network\", \"bug\": \"BUG-13\" }] }' >ci/quarantine.json" \
+      "$ALL"
+    after_commit 'a lockfile that matches ignored' \
+      "echo lock >deps.md && node -e 'const fs = require(\"node:fs\"); const c = JSON.parse(fs.readFileSync(\".ci-cd.json\", \"utf8\"));
+        c.stages.setup.lockfiles = [\"deps.md\"]; fs.writeFileSync(\".ci-cd.json\", JSON.stringify(c, null, 2))'" \
+      "$ALL"
+    after_commit 'a change to the lockfile' 'echo changed >>deps.md' "$ALL"
+
+    # A discovered file that is added, renamed or deleted runs every unit. The
+    # deletion leaves a tree that no earlier gate saw: the second added file stays.
+    after_commit 'added discovered files' 'echo extra >tests/extra.txt && echo kept >tests/kept.txt' "$ALL"
+    after_commit 'a renamed discovered file' 'git mv tests/extra.txt tests/moved.txt' "$ALL"
+    after_commit 'a deleted discovered file' 'git rm -q tests/moved.txt' "$ALL"
+
+    # A unit of whole_tree runs again after any commit.
+    after_commit 'c in whole_tree' \
+      "node -e 'const fs = require(\"node:fs\"); const c = JSON.parse(fs.readFileSync(\".ci-cd.json\", \"utf8\"));
+        c.stages.unit.units.whole_tree = [\"tests/c.test.sh\"]; fs.writeFileSync(\".ci-cd.json\", JSON.stringify(c, null, 2))'" \
+      "$ALL"
+    after_commit 'an ignored change with c in whole_tree' 'echo again >>app/README.md' 'tests/c.test.sh '
+
+    # A unit that wrote no inputs file, or one that the schema refuses, is
+    # stored under the tree's key: the same tree reuses it, and any commit runs
+    # it again. One line names both units.
+    (
+      export UNITS_NO_INPUTS=tests/b.test.sh UNITS_BAD_INPUTS=tests/a.test.sh
+      after_commit 'changes to a and b' 'echo "# changed" >>tests/a.test.sh && echo "# changed" >>tests/b.test.sh' "$ALL"
+      test "$(grep -c 'no valid inputs' "$STAGES_DIR/units.out")" = 1 || fail "one line must name the units with no valid inputs"
+      assert_contains "$STAGES_DIR/units.out" \
+        "ci-cd: stage unit: no valid inputs from the unit tests/a.test.sh (its inputs file is not valid: files: is required: an inputs file holds schema and files), tests/b.test.sh (it wrote no inputs file): each one is stored under the tree's key, and runs again after any commit"
+      cached_gate 'a second gate of the tree with no valid inputs'
+      assert_started 'a second gate of the tree with no valid inputs' ''
+      after_commit 'an ignored change after no valid inputs' 'echo more >>app/README.md' "$ALL"
+    ) || exit 1
+
+    # No unit is stored after a failed setup: the next gate of the tree runs
+    # every unit again.
+    edit_config units 'c.stages.setup.commands = ["exit 7"]'
+    git_commit "$UNITS_REPO" 'a setup that fails'
+    for run in first second; do
+      cached_gate "the $run gate whose setup fails" 1
+      assert_started "the $run gate whose setup fails" "$ALL"
+      assert_contains "$STAGES_DIR/units.out" 'ci-cd: stage unit: no unit is stored: setup failed in this run'
+    done
+    # A setup that passes, in a config that no earlier gate saw.
+    edit_config units 'c.stages.setup.commands = ["echo stage-ran-setup", "true"]'
+    git_commit "$UNITS_REPO" 'the setup again'
+    cached_gate 'the gate after the setup is fixed'
+    assert_started 'the gate after the setup is fixed' "$ALL"
+
+    # No unit is stored when the checkout changed during the run.
+    (
+      export UNITS_DIRTY=tests/a.test.sh
+      after_commit 'a change to a that dirties the checkout' 'echo "# dirty" >>tests/a.test.sh' 'tests/a.test.sh tests/c.test.sh '
+      assert_contains "$STAGES_DIR/units.out" 'ci-cd: stage unit: no unit is stored: the checkout changed during the run'
+    ) || exit 1
+    rm "$UNITS_REPO/dirty.txt"
+    cached_gate 'the gate after a dirty run'
+    assert_started 'the gate after a dirty run' 'tests/a.test.sh tests/c.test.sh '
+
+    # A checkout that is not clean at the start uses no cache: every unit
+    # runs, and none is stored.
+    entries=$(ls "$UNITS_STORE/results" | wc -l)
+    : >"$UNITS_REPO/untracked.txt"
+    cached_gate 'a gate of a checkout that is not clean'
+    assert_started 'a gate of a checkout that is not clean' "$ALL"
+    assert_json "$RESULT" "r.cache.status === 'off'"
+    test "$(ls "$UNITS_STORE/results" | wc -l)" = "$entries" || fail "a checkout that is not clean must store no unit"
+    rm "$UNITS_REPO/untracked.txt"
+
+    # A run that stores an entry removes each list that no run used for
+    # keep_days (30) days.
+    aged_list="$(ls -d "$UNITS_STORE"/units/* | head -n 1)/$(printf '0%.0s' $(seq 64)).json"
+    printf '{ "schema": "ci-cd-inputs/v1", "files": [] }\n' >"$aged_list"
+    touch -d '40 days ago' "$aged_list"
+    after_commit 'a change to b' 'echo "# changed" >>tests/b.test.sh' 'tests/b.test.sh tests/c.test.sh '
+    test ! -e "$aged_list" || fail "a list that no run used for keep_days days must be removed"
+    case " $(lists) " in
+      *' tests/a.test.sh:1 '*'tests/b.test.sh:1 '*) ;;
+      *) fail "the lists that runs used must stay: $(lists)" ;;
+    esac
+
+    # For the stage with units, the run starts git ls-tree once and git
+    # ls-files at most twice, with a git on PATH that logs its arguments.
+    mkdir -p "$STAGES_DIR/units-git"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexec "%s" "$@"\n' "$STAGES_DIR/units-git/log" "$(command -v git)" \
+      >"$STAGES_DIR/units-git/git"
+    chmod +x "$STAGES_DIR/units-git/git"
+    (
+      PATH="$STAGES_DIR/units-git:$PATH"
+      after_commit 'a change to a, with git logged' 'echo "# logged" >>tests/a.test.sh' 'tests/a.test.sh tests/c.test.sh '
+    ) || exit 1
+    test "$(grep -c '^ls-tree ' "$STAGES_DIR/units-git/log")" = 1 ||
+      fail "the run must start git ls-tree once: $(grep '^ls-' "$STAGES_DIR/units-git/log")"
+    test "$(grep -c 'ls-files ' "$STAGES_DIR/units-git/log")" -le 2 ||
+      fail "the run must start git ls-files at most twice: $(grep 'ls-files' "$STAGES_DIR/units-git/log")"
   ) || exit 1
 ) || exit 1
 
