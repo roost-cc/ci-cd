@@ -4649,6 +4649,38 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     fi
   ) || exit 1
 
+  # The classes of the files and the relative inputs are taken from the
+  # directory of the .ci-cd.json that --config names, not from the working
+  # directory: with the config in sub/, `tests/**` matches no file and every
+  # file of tests/ is outside sub/, so it is common. A change to a's file runs
+  # every unit.
+  (
+    deployment_config "$STAGES_DIR/nested-cache" config.json store
+    CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/nested-cache/config.json"
+    export CI_CD_DEPLOYMENT_CONFIG
+    v2_repo units-nested gate-v2-units
+    mkdir "$STAGES_DIR/units-nested/sub"
+    git -C "$STAGES_DIR/units-nested" mv .ci-cd.json sub/.ci-cd.json
+    printf 'out/\n' >"$STAGES_DIR/units-nested/.gitignore"
+    git_commit "$STAGES_DIR/units-nested" 'the config in sub'
+    # Runs a full gate of units-nested with the config sub/.ci-cd.json, which must pass as $1 says.
+    nested_gate() {
+      rm -f "$UNITS_MARKS"
+      covered 100 100
+      v2_gate units-nested --mode full --config sub/.ci-cd.json
+      assert_code 0 "$1"
+      STARTED=$(grep '^start ' "$UNITS_MARKS" | cut -d' ' -f2 | sort | tr '\n' ' ')
+    }
+    nested_gate 'the first gate with the config in sub'
+    test "$STARTED" = 'tests/a.test.sh tests/b.test.sh tests/c.test.sh ' ||
+      fail "the first gate with the config in sub must start every unit, not '$STARTED'"
+    echo '# changed' >>"$STAGES_DIR/units-nested/tests/a.test.sh"
+    git_commit "$STAGES_DIR/units-nested" 'a change to a, outside sub'
+    nested_gate 'the gate after a change outside sub'
+    test "$STARTED" = 'tests/a.test.sh tests/b.test.sh tests/c.test.sh ' ||
+      fail "a change to a file outside the directory of the config must start every unit, not '$STARTED'"
+  ) || exit 1
+
   # With units.inputs.v8_coverage, a unit's inputs are the scripts that its
   # node --test processes loaded, from Node's V8 coverage. See
   # tests/fixtures/gate-v2-units-node/README.md for what each unit loads.
