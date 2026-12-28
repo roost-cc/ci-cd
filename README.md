@@ -469,16 +469,17 @@ NODE_V8_COVERAGE="$CI_CD_UNIT_DIR/v8" node --test --experimental-test-coverage \
 ```
 
 **The key.** Each unit has an id: the SHA-256 of the JSON text of
-`{ "format": 2, "project", "stage", "unit", "mode", "target", "platform" }`,
+`{ "format": 3, "project", "stage", "unit", "mode", "target", "platform" }`,
 with `project` from `.ci-cd.json`. The common hash is the SHA-256 of the JSON
 text of the common files, each with git's hash of its content, and of the
 names of the discovered files, both in path order. A unit's key is the SHA-256
-of the JSON text of `{ "format": 2, "id", "common", "files" }`, where `files`
-holds each path of the unit's inputs with git's hash of its content in this
-tree, or `null` when the tree has no such file. A unit of `whole_tree`, and a
+of the JSON text of `{ "format": 3, "id", "list", "common", "files" }`, where
+`list` is the file name of the list of the unit's inputs (see "The lists"), and
+`files` holds each path of the unit's inputs with git's hash of its content in
+this tree, or `null` when the tree has no such file. A unit of `whole_tree`, and a
 unit whose command left no valid inputs (no inputs file, one that the schema
 refuses, or no valid V8 coverage), has the key of the whole tree instead,
-`{ "format": 2, "id", "tree" }`: it runs again after any commit. The run
+`{ "format": 3, "id", "tree" }`: it runs again after any commit. The run
 prints one line for a stage that has a unit with no valid inputs, with each
 such unit and why:
 
@@ -488,8 +489,15 @@ ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (it wrote no in
 
 **The lists.** The inputs are known only after a unit ran. So the cache keeps
 each list of inputs that a unit's runs produced, as the file
-`<location>/units/<unit id>/<SHA-256 of its text>.json`, in the
-`ci-cd-inputs/v1` form with paths from the directory of `.ci-cd.json`.
+`<location>/units/<unit id>/<name>.json`, in the `ci-cd-inputs/v1` form with
+paths from the directory of `.ci-cd.json`. The name is 64 random hex digits,
+and a list keeps it while it is there. A list is read only from a regular file
+in the cache: a file with the name of a list that is a symbolic link, a named
+pipe or another kind of file, that the run may not read, or that is no valid
+list is a failure of the cache, and the run removes it; so it does with the
+directory of a unit's lists that it cannot read. Since the name is part of the
+key, the passes under the key of a removed list are never found again, also
+when a later run writes the same list: it gets a new name.
 
 1. **Lookup.** Before any unit of the stage runs, the run looks up each unit.
    For each list of the unit, the most recently used first, it makes the key
@@ -511,7 +519,10 @@ each list of inputs that a unit's runs produced, as the file
    inputs file or from its V8 coverage directory, which it then removes (a
    removal that fails is a failure of the cache), writes the list if it is
    new, and stores the pass under the key. Its `entry.json` holds `unit`, the
-   unit's name. As for a stage, nothing is stored after a failed `setup`, and
+   unit's name. A unit that left no valid inputs is stored under the tree's
+   key, and the run removes each list of the unit: its latest run decides, so
+   no pass of an earlier run is found by a list after a commit. As for a
+   stage, nothing is stored after a failed `setup`, and
    nothing when the checkout changed during the run; the run prints one line
    that says why.
 4. **A forced run** looks up no unit: it starts every unit's command and

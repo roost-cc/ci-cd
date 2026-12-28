@@ -1,7 +1,7 @@
 // The result cache (lib/cache.mjs) and its block of the deployment config
 // (loadDeploymentConfig), on temporary git repos and a temporary location.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -243,20 +243,31 @@ describe("a unit's id and keys", () => {
     );
   });
 
-  test('the list form changes with the common hash and with each file and its hash', () => {
-    const key = unitKey(id, { common: 'c'.repeat(64), files });
+  test("the list form changes with the list's name, the common hash and each file and its hash", () => {
+    const list = `${'e'.repeat(64)}.json`;
+    const key = unitKey(id, { list, common: 'c'.repeat(64), files });
     assert.match(key, SHA256_HEX);
     assert.equal(
       unitKey(id, {
+        list,
         common: 'c'.repeat(64),
         files: files.map((file) => [...file]),
       }),
       key,
     );
-    assert.notEqual(unitKey(id, { common: 'd'.repeat(64), files }), key);
-    assert.notEqual(unitKey(id, { common: 'c'.repeat(64), files: [files[0]] }), key);
     assert.notEqual(
       unitKey(id, {
+        list: `${'f'.repeat(64)}.json`,
+        common: 'c'.repeat(64),
+        files,
+      }),
+      key,
+    );
+    assert.notEqual(unitKey(id, { list, common: 'd'.repeat(64), files }), key);
+    assert.notEqual(unitKey(id, { list, common: 'c'.repeat(64), files: [files[0]] }), key);
+    assert.notEqual(
+      unitKey(id, {
+        list,
         common: 'c'.repeat(64),
         files: [files[0], ['lib/gone.js', 'b'.repeat(40)]],
       }),
@@ -264,6 +275,7 @@ describe("a unit's id and keys", () => {
     );
     assert.notEqual(
       unitKey(unitId({ ...parts, unit: 'other' }), {
+        list,
         common: 'c'.repeat(64),
         files,
       }),
@@ -281,7 +293,7 @@ describe("a unit's id and keys", () => {
 describe("the lists of a unit's inputs", () => {
   const id = unitId({ project: 'p', stage: 'unit', unit: 'a', mode: 'full' });
 
-  test('are read back, the most recently used first, named by the SHA-256 of their text', async (t) => {
+  test('are read back, the most recently used first, each under a random name of its own', async (t) => {
     const { cache, location, failures } = newCache(t);
     assert.deepEqual(await cache.lists(id), []);
     const first = await cache.writeList(id, ['lib/a.js']);
@@ -297,8 +309,9 @@ describe("the lists of a unit's inputs", () => {
       schema: 'ci-cd-inputs/v1',
       files: ['lib/a.js'],
     });
-    assert.equal(first, `${createHash('sha256').update(text).digest('hex')}.json`);
-    // Written again, the first list is marked as used, and comes first.
+    assert.match(first, /^[0-9a-f]{64}\.json$/);
+    assert.notEqual(first, `${createHash('sha256').update(text).digest('hex')}.json`);
+    // Written again, the first list keeps its name, is marked as used, and comes first.
     assert.equal(await cache.writeList(id, ['lib/a.js']), first);
     assert.equal((await cache.lists(id))[0].name, first);
     assert.deepEqual(failures, []);
@@ -312,23 +325,99 @@ describe("the lists of a unit's inputs", () => {
     assert.deepEqual(failures, []);
   });
 
-  test('a list that does not parse, is not valid, or is not named by its text counts as no list', async (t) => {
+  test("a file with a list's name that is no valid regular file is a failure, and is removed", async (t) => {
     const { cache, location, failures } = newCache(t);
     const good = await cache.writeList(id, ['lib/a.js']);
     const dir = join(location, 'units', id);
-    writeFileSync(join(dir, `${'1'.repeat(64)}.json`), 'not json');
-    writeFileSync(join(dir, `${'2'.repeat(64)}.json`), '{"schema":"ci-cd-inputs/v1"}\n');
-    writeFileSync(join(dir, `${'3'.repeat(64)}.json`), readFileSync(join(dir, good)));
+    const outside = join(tempDir(t, 'ci-cd-cache-outside-'), 'list.json');
+    writeFileSync(outside, readFileSync(join(dir, good)));
+    const bad = {
+      notJson: `${'1'.repeat(64)}.json`,
+      invalid: `${'2'.repeat(64)}.json`,
+      link: `${'3'.repeat(64)}.json`,
+      fifo: `${'4'.repeat(64)}.json`,
+      directory: `${'5'.repeat(64)}.json`,
+    };
+    writeFileSync(join(dir, bad.notJson), 'not json');
+    writeFileSync(join(dir, bad.invalid), '{"schema":"ci-cd-inputs/v1"}\n');
+    symlinkSync(outside, join(dir, bad.link));
+    assert.equal(spawnSync('mkfifo', [join(dir, bad.fifo)]).status, 0);
+    mkdirSync(join(dir, bad.directory));
+    // A named pipe with no writer: the read does not wait for one.
     assert.deepEqual(await cache.lists(id), [{ name: good, files: ['lib/a.js'] }]);
-    assert.deepEqual(failures, []);
+    assert.deepEqual(readdirSync(dir), [good]);
+    assert.deepEqual(
+      failures.map((failure) => failure.path).sort(),
+      Object.values(bad)
+        .map((name) => join(dir, name))
+        .sort(),
+    );
+    assert.equal(existsSync(outside), true);
   });
 
-  test('a list that another run removed is written again', async (t) => {
+  test('a list that cannot be read now is removed, so the same list written later has a new name', async (t) => {
+    if (process.getuid?.() === 0) return t.skip('root reads any file');
+    const { cache, location, failures } = newCache(t);
+    const first = await cache.writeList(id, ['lib/a.js']);
+    const path = join(location, 'units', id, first);
+    chmodSync(path, 0o000);
+    assert.deepEqual(await cache.lists(id), []);
+    assert.equal(existsSync(path), false);
+    assert.deepEqual(
+      failures.map((failure) => failure.path),
+      [path],
+    );
+    const again = await cache.writeList(id, ['lib/a.js']);
+    assert.notEqual(again, first);
+    assert.deepEqual(await cache.lists(id), [{ name: again, files: ['lib/a.js'] }]);
+  });
+
+  test("a unit's directory that cannot be read is removed", async (t) => {
+    if (process.getuid?.() === 0) return t.skip('root reads any directory');
+    const { cache, location, failures } = newCache(t);
+    const first = await cache.writeList(id, ['lib/a.js']);
+    const dir = join(location, 'units', id);
+    chmodSync(dir, 0o000);
+    // The directory moves out of its place; its removal can then fail, as it
+    // does here, and removeOld deletes what is left.
+    try {
+      assert.deepEqual(await cache.lists(id), []);
+      assert.equal(existsSync(dir), false);
+      assert.ok(failures.length > 0);
+      assert.notEqual(await cache.writeList(id, ['lib/a.js']), first);
+    } finally {
+      for (const name of readdirSync(join(location, 'units'))) chmodSync(join(location, 'units', name), 0o700);
+    }
+  });
+
+  test('a list that another run removed is written again, under a new name', async (t) => {
     const { cache, location, failures } = newCache(t);
     const name = await cache.writeList(id, ['lib/a.js']);
     rmSync(join(location, 'units', id), { recursive: true });
-    assert.equal(await cache.writeList(id, ['lib/a.js']), name);
-    assert.deepEqual(await cache.lists(id), [{ name, files: ['lib/a.js'] }]);
+    const again = await cache.writeList(id, ['lib/a.js']);
+    assert.notEqual(again, name);
+    assert.deepEqual(await cache.lists(id), [{ name: again, files: ['lib/a.js'] }]);
+    assert.deepEqual(failures, []);
+  });
+
+  test('dropLists removes each list of a unit, and only of that unit', async (t) => {
+    const { cache, location, failures } = newCache(t);
+    await cache.writeList(id, ['lib/a.js']);
+    await cache.writeList(id, ['lib/b.js']);
+    const other = unitId({
+      project: 'p',
+      stage: 'unit',
+      unit: 'b',
+      mode: 'full',
+    });
+    const kept = await cache.writeList(other, ['lib/c.js']);
+    assert.equal(await cache.dropLists(id, () => false), false);
+    assert.equal((await cache.lists(id)).length, 2);
+    assert.equal(await cache.dropLists(id), true);
+    assert.deepEqual(await cache.lists(id), []);
+    assert.equal(existsSync(join(location, 'units', id)), false);
+    assert.deepEqual(await cache.lists(other), [{ name: kept, files: ['lib/c.js'] }]);
+    assert.equal(await cache.dropLists(id), true);
     assert.deepEqual(failures, []);
   });
 
@@ -405,11 +494,15 @@ describe("the lists of a unit's inputs", () => {
       failures.map((failure) => failure.path),
       [join(location, 'units', linked)],
     );
-    // A read and a write of the linked unit's lists fail too, and write nothing there.
-    assert.deepEqual(await cache.lists(linked), []);
+    // A write of the linked unit's lists fails too, and writes nothing there.
     assert.equal(await cache.writeList(linked, ['lib/a.js']), null);
-    assert.deepEqual(readdirSync(outside.dir).sort(), outside.names.sort());
+    assert.equal(failures.length, 2);
+    // A read fails, and takes the link out of the cache: the lists behind it
+    // are no lists of the cache, and nothing outside goes.
+    assert.deepEqual(await cache.lists(linked), []);
     assert.equal(failures.length, 3);
+    assert.equal(existsSync(join(location, 'units', linked)), false);
+    assert.deepEqual(readdirSync(outside.dir).sort(), outside.names.sort());
   });
 
   test('a units directory that is a symbolic link is a failure, and nothing outside the cache goes', async (t) => {

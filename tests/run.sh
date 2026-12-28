@@ -4365,20 +4365,29 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
 
     # A unit whose list of inputs cannot be written stores no pass: a pass
     # under a list key with no list is one that no forced run finds. In a new
-    # cache, a file holds the name of the lists' directory.
+    # cache, a file holds the name of the lists' directory, in a forced gate,
+    # which looks up no list. A lookup takes that file out of the cache: the
+    # next gate runs each unit and stores it.
     (
       deployment_config "$STAGES_DIR/units-blocked" config.json store
       CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/units-blocked/config.json"
       mkdir -p "$STAGES_DIR/units-blocked/store"
       : >"$STAGES_DIR/units-blocked/store/units"
-      cached_gate 'a gate whose lists cannot be written'
-      assert_started 'a gate whose lists cannot be written' "$ALL"
-      assert_json "$RESULT" "r.cache.status === 'failed'"
-      test "$(node "$ROOT/tests/cache-entries.mjs" "$STAGES_DIR/units-blocked/store/results" unit "$(git -C "$UNITS_REPO" rev-parse 'HEAD^{tree}')" count)" = 0 ||
-        fail "a unit whose list cannot be written must store no pass"
-      rm "$STAGES_DIR/units-blocked/store/units"
+      (
+        export CI_CD_FORCE=1
+        cached_gate 'a gate whose lists cannot be written'
+        assert_started 'a gate whose lists cannot be written' "$ALL"
+        assert_json "$RESULT" "r.cache.status === 'failed'"
+      ) || exit 1
+      blocked_entries() {
+        node "$ROOT/tests/cache-entries.mjs" "$STAGES_DIR/units-blocked/store/results" unit "$(git -C "$UNITS_REPO" rev-parse 'HEAD^{tree}')" count
+      }
+      test "$(blocked_entries)" = 0 || fail "a unit whose list cannot be written must store no pass"
       cached_gate 'the gate after the lists could not be written'
       assert_started 'the gate after the lists could not be written' "$ALL"
+      assert_json "$RESULT" "r.cache.status === 'failed'"
+      test -d "$STAGES_DIR/units-blocked/store/units" || fail "the lookup must take the file out of the cache"
+      test "$(blocked_entries)" = 3 || fail "the gate after must store each unit: $(blocked_entries)"
     ) || exit 1
 
     # A directory of the unit cache that the run cannot remove is a cache
@@ -4463,6 +4472,93 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       after_commit 'an ignored change after no valid inputs' 'echo more >>app/README.md' "$ALL"
     ) || exit 1
 
+    # The latest run of a unit decides whether its inputs are known. A gate
+    # stores a's pass with its list; a forced gate of the same tree, in which a
+    # leaves no valid inputs, takes a's lists out of use, so a commit that
+    # changes only an ignored file runs a again.
+    after_commit 'a change to a with its inputs' 'echo "# inputs" >>tests/a.test.sh' "$ALL"
+    (
+      export CI_CD_FORCE=1 UNITS_NO_INPUTS=tests/a.test.sh
+      cached_gate 'a forced gate in which a leaves no valid inputs after a pass with them'
+    ) || exit 1
+    after_commit 'an ignored change after the latest run of a left no valid inputs' \
+      'echo latest >>app/README.md' 'tests/a.test.sh tests/c.test.sh '
+    # In the other order, the pass with a list is the latest: a forced gate in
+    # which a leaves no valid inputs, then one in which it leaves them. A commit
+    # that changes only an ignored file reuses a.
+    (
+      export CI_CD_FORCE=1
+      (
+        export UNITS_NO_INPUTS=tests/a.test.sh
+        cached_gate 'a forced gate in which a leaves no valid inputs'
+      ) || exit 1
+      cached_gate 'a forced gate in which a leaves its inputs again'
+    ) || exit 1
+    after_commit 'an ignored change after the latest run of a left its inputs' \
+      'echo inputs >>app/README.md' 'tests/c.test.sh '
+
+    # A list of inputs that the run cannot read is a cache failure, and is
+    # removed: the passes under its key are never found again, also when the
+    # same list is written again later. The path of the list of the unit whose
+    # first input is $1.
+    list_of() {
+      node -e '
+        const fs = require("node:fs"), path = require("node:path");
+        const [dir, first] = process.argv.slice(1);
+        for (const id of fs.readdirSync(dir))
+          for (const name of fs.readdirSync(path.join(dir, id))) {
+            const file = path.join(dir, id, name);
+            if (JSON.parse(fs.readFileSync(file, "utf8")).files[0] === first) console.log(file);
+          }
+      ' "$UNITS_STORE/units" "$1"
+    }
+    if [ "$(id -u)" -ne 0 ]; then
+      # A list that the run may not read in a forced gate in which a fails:
+      # the failure finds no pass of a to remove, and the list goes. With the
+      # list readable again, a's pass is not reused: a runs, and fails.
+      denied=$(list_of tests/a.test.sh)
+      test -n "$denied" || fail "a must have a list of inputs: $(lists)"
+      chmod 000 "$denied"
+      (
+        export CI_CD_FORCE=1 UNITS_FAIL_FORCED=tests/a.test.sh
+        cached_gate 'a forced gate in which a fails and its list cannot be read' 1
+        assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.startsWith('$denied: ')"
+      ) || exit 1
+      test ! -e "$denied" || { chmod 600 "$denied"; fail "a list that cannot be read must be removed"; }
+      (
+        export UNITS_FAIL=tests/a.test.sh
+        cached_gate 'a gate in which a fails after its list could not be read' 1
+        assert_started 'a gate in which a fails after its list could not be read' 'tests/a.test.sh tests/a.test.sh '
+      ) || exit 1
+      cached_gate 'a gate that stores a after its list could not be read'
+    fi
+    # A list that is damaged in a forced gate in which a fails: the list goes.
+    # A passing gate of other inputs of a writes a's list again; with the
+    # inputs back, a's old pass is not reused, under the same list. c is
+    # reused: the forced gate stored it on that tree.
+    damaged=$(list_of tests/a.test.sh)
+    test -n "$damaged" || fail "a must have a list of inputs: $(lists)"
+    printf oops >"$damaged"
+    (
+      export CI_CD_FORCE=1 UNITS_FAIL_FORCED=tests/a.test.sh
+      cached_gate 'a forced gate in which a fails and its list is damaged' 1
+    ) || exit 1
+    test ! -e "$damaged" || fail "a damaged list must be removed"
+    after_commit 'a change to a after its list was damaged' 'echo "# damaged" >>tests/a.test.sh' 'tests/a.test.sh tests/c.test.sh '
+    after_commit 'a revert of a after its list was damaged' 'git checkout HEAD~1 -- tests/a.test.sh' 'tests/a.test.sh '
+    # A symbolic link and a named pipe with the name of a list are no lists:
+    # neither stops the gate, both go, and the file behind the link stays.
+    a_dir=$(dirname "$(list_of tests/a.test.sh)")
+    outside_list="$STAGES_DIR/units-outside-list.json"
+    cp "$(list_of tests/a.test.sh)" "$outside_list"
+    ln -s "$outside_list" "$a_dir/$(printf '6%.0s' $(seq 64)).json"
+    mkfifo "$a_dir/$(printf '7%.0s' $(seq 64)).json"
+    cached_gate 'a gate with a link and a named pipe as lists'
+    assert_started 'a gate with a link and a named pipe as lists' ''
+    assert_json "$RESULT" "r.cache.status === 'failed'"
+    test "$(ls "$a_dir" | wc -l)" = 1 || fail "the link and the named pipe must be removed: $(ls -l "$a_dir")"
+    test -f "$outside_list" || fail "the file behind a linked list must stay"
+
     # No unit is stored after a failed setup: the next gate of the tree runs
     # every unit again.
     edit_config units 'c.stages.setup.commands = ["exit 7"]'
@@ -4509,10 +4605,10 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     cached_gate 'the gate after a dirty run'
     assert_started 'the gate after a dirty run' 'tests/a.test.sh tests/c.test.sh '
 
-    # The checkout is checked again before each unit's pass is stored. a has no
-    # inputs, so its pass goes under the key of the tree and its store takes no
-    # lock. b's list waits for the cache's lock, which a holder keeps until every
-    # unit ended and the checkout changed: a is stored, b and c are not.
+    # The checkout is checked again at each change to the cache, under the
+    # cache's lock. a has no inputs, so the run first removes a's lists, which
+    # waits for the lock that a holder keeps until every unit ended and the
+    # checkout changed: no unit is stored, and the next gate runs each one.
     (
       export UNITS_NO_INPUTS=tests/a.test.sh UNITS_SLEEP=1
       (cd "$UNITS_REPO" && echo '# all' | tee -a tests/a.test.sh tests/b.test.sh tests/c.test.sh >/dev/null)
@@ -4528,10 +4624,10 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       cached_gate 'a gate whose checkout changes while its units are stored'
       wait "$holder"
       assert_started 'a gate whose checkout changes while its units are stored' "$ALL"
-      assert_contains "$STAGES_DIR/units.out" 'ci-cd: stage unit: no more unit is stored: the checkout changed during the run'
+      assert_contains "$STAGES_DIR/units.out" 'ci-cd: stage unit: no unit is stored: the checkout changed during the run'
       rm "$UNITS_REPO/dirty.txt"
       cached_gate 'the gate after the checkout changed while units were stored'
-      assert_started 'the gate after the checkout changed while units were stored' 'tests/b.test.sh tests/c.test.sh '
+      assert_started 'the gate after the checkout changed while units were stored' "$ALL"
     ) || exit 1
     # a's pass is only under the key of the tree: a change to a stores it with its inputs again.
     after_commit 'a change to a after a pass without inputs' 'echo "# again" >>tests/a.test.sh' 'tests/a.test.sh tests/c.test.sh '
@@ -4625,11 +4721,21 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     ) || exit 1
 
     # A forced gate in which a leaves no valid inputs stores a's pass under the
-    # tree's key too: a now holds a pass under its list key and one under the
-    # tree's key.
+    # tree's key, and takes a's lists out of use, so that no lookup finds a's
+    # pass under the old list's key; the test removes that pass first. A forced
+    # gate after it stores a's pass under a new list's key: a now holds a pass
+    # under its list key and one under the tree's key.
+    node "$ROOT/tests/cache-entries.mjs" "$UNITS_STORE/results" unit "$tree" dir | while read -r entry; do
+      if grep -qF '"unit": "tests/a.test.sh"' "$entry/entry.json"; then rm -r "$entry"; fi
+    done
+    test "$(unit_entries)" = 2 || fail "the test must remove a's pass: $(unit_entries)"
     (
-      export CI_CD_FORCE=1 UNITS_NO_INPUTS=tests/a.test.sh
-      cached_gate 'a forced gate in which a leaves no valid inputs'
+      export CI_CD_FORCE=1
+      (
+        export UNITS_NO_INPUTS=tests/a.test.sh
+        cached_gate 'a forced gate in which a leaves no valid inputs'
+      ) || exit 1
+      cached_gate 'a forced gate in which a leaves its inputs after none'
     ) || exit 1
     test "$(unit_entries)" = 4 || fail "a must hold a pass under two keys: $(unit_entries)"
 
