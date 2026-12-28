@@ -3,7 +3,7 @@
 // inputs.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
@@ -61,9 +61,26 @@ describe('the inputs from V8 coverage', () => {
 
   test('readUnitInputs reads the directory and then removes it', async (t) => {
     const { project, unit } = coveredRun(t);
-    const { files } = await readUnitInputs(unit, { v8_coverage: 'v8' });
+    const { files } = await readUnitInputs(unit, { v8_coverage: 'v8' }, assert.fail);
     assert.ok(files.includes(join(project, 'lib/b.cjs')));
     assert.equal(existsSync(join(unit, 'v8')), false);
+  });
+
+  test('a removal that fails goes to the failure handler, and the inputs stay', async (t) => {
+    if (process.getuid?.() === 0) return t.skip('root can remove a directory that is not writable');
+    const { project, unit } = coveredRun(t);
+    const sub = join(unit, 'v8', 'sub');
+    mkdirSync(sub);
+    writeFileSync(join(sub, 'f'), '');
+    chmodSync(sub, 0o555);
+    const failures = [];
+    const { files } = await readUnitInputs(unit, { v8_coverage: 'v8' }, (path, error) =>
+      failures.push([path, error.code]),
+    );
+    // So that the temp dir can be removed.
+    chmodSync(sub, 0o755);
+    assert.ok(files.includes(join(project, 'lib/b.cjs')));
+    assert.deepEqual(failures, [[join(unit, 'v8'), 'EACCES']]);
   });
 
   test('a missing or empty directory, or a file that is not V8 coverage, gives the problem', async (t) => {
@@ -71,11 +88,13 @@ describe('the inputs from V8 coverage', () => {
     const at = async (files) => {
       mkdirSync(join(unit, 'v8'), { recursive: true });
       for (const [name, text] of Object.entries(files)) writeFileSync(join(unit, 'v8', name), text);
-      const inputs = await readUnitInputs(unit, { v8_coverage: 'v8' });
+      const inputs = await readUnitInputs(unit, { v8_coverage: 'v8' }, assert.fail);
       assert.equal(existsSync(join(unit, 'v8')), false, 'the directory is removed');
       return inputs;
     };
-    assert.deepEqual(await readUnitInputs(unit, { v8_coverage: 'v8' }), { problem: 'it wrote no V8 coverage' });
+    assert.deepEqual(await readUnitInputs(unit, { v8_coverage: 'v8' }, assert.fail), {
+      problem: 'it wrote no V8 coverage',
+    });
     assert.deepEqual(await at({}), { problem: 'it wrote no V8 coverage' });
     assert.match(
       (await at({ 'a.json': '{"result":[]}', 'b.json': 'not json' })).problem,
