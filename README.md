@@ -230,7 +230,10 @@ npm ci --prefix <ci-cd checkout>
 ```
 
 Without them, a command on a version 2 file fails with one line that names
-that command. A version 1 file needs no `node_modules`.
+that command. A version 1 file needs no `node_modules`. npm builds the native
+module of `fs-ext`, which gives the result cache and the run log their
+`flock(2)` lock, so the install needs a C/C++ toolchain: `build-essential` on
+Linux, the Xcode Command Line Tools on macOS.
 
 ### The gate's two modes
 
@@ -363,7 +366,7 @@ stage, the key's parts, the commit and host name of the run that stored it,
 its result and the SHA-256 of each report, and `reports/`. A run writes an
 entry under another name and renames it into place, so a reader sees a whole
 entry or none. A change to an entry in place, a repair or a removal, holds the
-key's lock, the directory `<location>/results/.tmp-lock-<key>`, so two runs
+cache's lock, a `flock(2)` lock on the file `<location>/lock`, so two runs
 never change one key at once; when two runs store a key, the first whole entry
 stays. The line of a removed pass names the pass that the removal took. The schema of `entry.json` is
 [`schema/ci-cd-cache.schema.json`](schema/ci-cd-cache.schema.json). A
@@ -378,9 +381,9 @@ name is `project.name` of `.ci-cd.json`; a character other than a letter, a
 digit, `.`, `_` or `-` becomes `-` in the file name. The file is JSON Lines:
 one JSON object on each line. The run appends its record after the stages,
 for a pass and for a fail, and before it writes `gate.json`. A long record
-takes several writes, so an append holds the lock
-`<cache.run_log>/<project name>.jsonl.lock`, a directory: no other run's
-append comes between the writes of one record.
+takes several writes, so an append holds a `flock(2)` lock on the file
+`<cache.run_log>/<project name>.jsonl.lock`: no other run's append comes
+between the writes of one record.
 
 - Without `CI_CD_DEPLOYMENT_CONFIG`, a run appends nothing.
 - An interrupted run appends nothing, as it writes no `gate.json`.
@@ -1997,7 +2000,8 @@ scripts need only the tools below. The pre-push hook runs `npm ci && npm test`.
 The tests use the repo's own files and fakes, and these public tools on `PATH`:
 
 - `node` 26 or later (`engines.node` in `package.json`) and `npm`, with access
-  to the npm registry: `tests/run.sh` runs `npm ci` first.
+  to the npm registry: `tests/run.sh` runs `npm ci` first. `npm ci` builds the
+  native module of `fs-ext`, so it needs a C/C++ toolchain.
 - `git`.
 - A POSIX `sh` and the POSIX utilities, such as `grep`, `sed`, `awk` and `find`.
 - `python3` and `go`, for the Python and Go fixtures. `ci vulns --ages` also

@@ -155,7 +155,8 @@ describe('appendRecord', () => {
     const { records, skipped } = await readRunLog(dir);
     assert.equal(skipped, 0);
     assert.deepEqual(records.map((item) => item.entry_point[0]).sort(), ['0', '1', '2', '3', '4', '5', '6', '7']);
-    assert.deepEqual(readdirSync(dir), ['app.jsonl']);
+    // The lock file stays: only the lock on it comes and goes.
+    assert.deepEqual(readdirSync(dir).sort(), ['app.jsonl', 'app.jsonl.lock']);
   });
 
   test('a run whose append fails part way costs only its own record, also among runs that append at once', async (t) => {

@@ -1,7 +1,7 @@
 // The result cache (lib/cache.mjs) and its block of the deployment config
 // (loadDeploymentConfig), on temporary git repos and a temporary location.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import { CACHE_SCHEMA, cacheKey, checkoutTree, isClean, openCache } from '../lib/cache.mjs';
-import { withDirLock } from '../lib/dir-lock.mjs';
+import { withFileLock } from '../lib/file-lock.mjs';
 import { RunnerError } from '../lib/runner-error.mjs';
 import { DAY_MS } from '../lib/time.mjs';
 import { DEPLOYMENT_CONFIG_ENV, loadDeploymentConfig } from '../lib/vulns-fix.mjs';
@@ -445,30 +445,64 @@ describe('runs that use one key at the same time', () => {
   });
 });
 
-describe('a directory lock', () => {
-  test('lets one holder in at a time, and removes the lock afterwards', async (t) => {
+describe('a kernel lock', () => {
+  const LOCK_MODULE = new URL('../lib/file-lock.mjs', import.meta.url).href;
+  // A process of its own that takes the lock, prints "held", and keeps it
+  // until it exits after `holdMs`, or until it is killed.
+  function holder(lock, holdMs) {
+    const script =
+      `const { withFileLock } = await import(${JSON.stringify(LOCK_MODULE)});` +
+      `await withFileLock(${JSON.stringify(lock)}, async () => {` +
+      `console.log('held'); await new Promise((r) => setTimeout(r, ${holdMs})); });`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const exited = new Promise((resolve) => child.once('exit', () => resolve(Date.now())));
+    const held = new Promise((resolve, reject) => {
+      child.stdout.on('data', (data) => data.toString().includes('held') && resolve());
+      child.once('exit', () => reject(new Error('the holder ended before it took the lock')));
+    });
+    return { child, held, exited };
+  }
+
+  test('lets one holder in at a time in one process, and keeps the lock file', async (t) => {
     const lock = join(tempDir(t), 'lock');
     const order = [];
     const hold = (name) =>
-      withDirLock(lock, async () => {
+      withFileLock(lock, async () => {
         order.push(`${name} in`);
         await new Promise((resolve) => setTimeout(resolve, 30));
         order.push(`${name} out`);
       });
     await Promise.all([hold('a'), hold('b')]);
     assert.deepEqual(
-      order.slice(0, 2).map((step) => step.split(' ')[1]),
-      ['in', 'out'],
+      order.map((step) => step.split(' ')[1]),
+      ['in', 'out', 'in', 'out'],
     );
-    assert.equal(existsSync(lock), false);
+    assert.equal(existsSync(lock), true);
   });
 
-  test('takes over a lock that a process left more than a minute ago', async (t) => {
+  test('waits for a live holder in another process, however old its lock file is', async (t) => {
     const lock = join(tempDir(t), 'lock');
-    mkdirSync(lock);
+    const { held, exited } = holder(lock, 1500);
+    await held;
+    // An old lock file says nothing about whether the lock is held.
     const old = new Date(Date.now() - 120_000);
     utimesSync(lock, old, old);
-    assert.equal(await withDirLock(lock, async () => 'held'), 'held');
+    const entered = await withFileLock(lock, async () => Date.now());
+    assert.ok(entered >= (await exited), 'the second holder came in before the first one ended');
+    assert.equal(existsSync(lock), true);
+  });
+
+  test('is free at once when its holder is killed', async (t) => {
+    const lock = join(tempDir(t), 'lock');
+    const { child, held, exited } = holder(lock, 60_000);
+    await held;
+    child.kill('SIGKILL');
+    await exited;
+    const started = Date.now();
+    assert.equal(await withFileLock(lock, async () => 'held'), 'held');
+    assert.ok(Date.now() - started < 2000, 'the lock of a killed holder was not free at once');
   });
 });
 
