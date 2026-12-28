@@ -3806,13 +3806,13 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$STAGES_DIR/stats.out" "r.length === 0"
     stats --since 2026-02-30
     test "$STATS_CODE" -ne 0 || fail "ci stats must refuse a date that does not exist"
+    assert_contains "$STAGES_DIR/stats.err" "--since must be a date YYYY-MM-DD; got '2026-02-30'."
     # stats reads no checkout and no .ci-cd.json, so it refuses their options.
     for option in --config --target --platform --working-directory; do
       stats "$option" "$STAGES_DIR/forced"
       test "$STATS_CODE" -ne 0 || fail "ci stats must refuse $option"
       assert_contains "$STAGES_DIR/stats.err" "Unknown option: $option"
     done
-    assert_contains "$STAGES_DIR/stats.err" "--since must be a date YYYY-MM-DD; got '2026-02-30'."
     # With no run log, no row and exit 0.
     cache_config no-runs.json store no-runs
     (
