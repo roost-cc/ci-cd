@@ -346,7 +346,10 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
 - **A cache that fails** never changes the verdict. A read or a restore that
   fails counts as no entry, and the stage runs; so does an `entry.json` that
   its schema refuses or that is no pass of its key: its tree, stage, mode,
-  target or platform gives another key, its stage is never stored, its
+  target or platform gives another key, it is a unit's pass where the run
+  looks up a whole stage, it is a unit's pass whose unit, stage, mode, target
+  or platform (and for the key of the tree, its tree) is not that of the unit
+  that the run looks up, its stage is never stored, its
   `finished` is no real time, it has no exit code, a `lint` or `typecheck`
   pass did not exit 0, a test stage's pass that did not exit 0 has no
   quarantined test, it lists a flake of a stage that did not run again, or it

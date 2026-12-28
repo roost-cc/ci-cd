@@ -462,8 +462,9 @@ describe('an entry', () => {
     const key = unitKey(unitId({ project: 'p', stage: 'unit', unit: 'tests/a.test.js', mode: 'full' }), {
       tree: stored.tree,
     });
-    assert.equal(await cache.store({ ...stored, unit: 'tests/a.test.js', key }, reports, NAMES), key);
-    const entry = await cache.lookup(key, NAMES);
+    const identity = unitIdentity(stored, 'tests/a.test.js', { tree: stored.tree });
+    assert.equal(await cache.store({ ...stored, unit: 'tests/a.test.js', key }, reports, NAMES, identity), key);
+    const entry = await cache.lookup(key, NAMES, identity);
     assert.equal(entry.unit, 'tests/a.test.js');
     assert.equal(entry.key, key);
     assert.deepEqual(await validateCacheEntry(entry), []);
@@ -474,9 +475,77 @@ describe('an entry', () => {
     // An entry under another key is no pass of this one.
     const other = 'e'.repeat(64);
     cpSync(join(location, 'results', key), join(location, 'results', other), { recursive: true });
-    assert.equal(await cache.lookup(other, NAMES), null);
+    assert.equal(await cache.lookup(other, NAMES, identity), null);
     assert.equal(failures.length, 1);
     assert.match(failures[0].error.message, new RegExp(`its key is ${key}`));
+  });
+
+  // The identity of a pass of the unit `unit` of the stage of `stored`, with `more` (a tree).
+  function unitIdentity(stored, unit, more = {}) {
+    const { stage, mode, target, platform } = stored;
+    return { stage, unit, mode, target, platform, ...more };
+  }
+
+  test("of a unit is found only by the identity of the pass that the caller asks for", async (t) => {
+    const dir = repo(t);
+    const { cache, location, failures } = newCache(t);
+    const { pass: stored, reports } = pass(t, dir);
+    const unit = 'tests/a.test.js';
+    const id = unitId({ project: 'p', stage: 'unit', unit, mode: 'full', target: 'local', platform: 'linux/amd64' });
+    const listKey = unitKey(id, { common: 'c'.repeat(64), files: [['lib/a.js', 'a'.repeat(40)]] });
+    const treeKey = unitKey(id, { tree: stored.tree });
+    const onList = unitIdentity(stored, unit);
+    const onTree = unitIdentity(stored, unit, { tree: stored.tree });
+    assert.equal(await cache.store({ ...stored, unit, key: listKey }, reports, NAMES, onList), listKey);
+    assert.equal(await cache.store({ ...stored, unit, key: treeKey }, reports, NAMES, onTree), treeKey);
+    assert.ok(await cache.lookup(listKey, NAMES, onList));
+    assert.ok(await cache.lookup(treeKey, NAMES, onTree));
+    assert.deepEqual(failures, []);
+    // Each field of the entry that is not the one asked for: no pass, and a failure.
+    const edits = [
+      ['unit', 'tests/b.test.js'],
+      ['stage', 'integration'],
+      ['mode', 'fast'],
+      ['target', 'y'],
+      ['platform', 'x'],
+    ];
+    for (const [field, value] of edits) {
+      for (const [key, identity] of [
+        [listKey, onList],
+        [treeKey, onTree],
+      ]) {
+        const before = readFileSync(join(location, 'results', key, 'entry.json'), 'utf8');
+        editEntry(location, key, (entry) => {
+          entry[field] = value;
+        });
+        failures.length = 0;
+        assert.equal(await cache.lookup(key, NAMES, identity), null, `${field} under ${key}`);
+        assert.match(failures[0].error.message, new RegExp(`its ${field} is "${value}"`));
+        writeFileSync(join(location, 'results', key, 'entry.json'), before);
+      }
+    }
+    // The tree of a pass under the tree's key.
+    editEntry(location, treeKey, (entry) => {
+      entry.tree = 'f'.repeat(40);
+    });
+    failures.length = 0;
+    assert.equal(await cache.lookup(treeKey, NAMES, onTree), null);
+    assert.equal(failures.length, 1);
+    // A store of the pass replaces that entry, so the next lookup finds it.
+    assert.equal(await cache.store({ ...stored, unit, key: treeKey }, reports, NAMES, onTree), treeKey);
+    assert.equal((await cache.lookup(treeKey, NAMES, onTree)).tree, stored.tree);
+    // The lookup of a whole stage takes no pass of a unit, also under the whole stage's key.
+    const stageKey = cacheKey(stored);
+    assert.equal(await cache.store(stored, reports, NAMES), stageKey);
+    editEntry(location, stageKey, (entry) => {
+      entry.unit = unit;
+    });
+    failures.length = 0;
+    assert.equal(await cache.lookup(stageKey, NAMES), null);
+    assert.match(failures[0].error.message, /its unit is "tests\/a\.test\.js", not none/);
+    // And a store of the whole stage's pass replaces it.
+    assert.equal(await cache.store(stored, reports, NAMES), stageKey);
+    assert.equal('unit' in (await cache.lookup(stageKey, NAMES)), false);
   });
 
   test('a key with no entry finds nothing and reports nothing', async (t) => {
