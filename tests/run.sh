@@ -4263,6 +4263,28 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$RESULT" "r.stages[3].cache === 'reused' && r.stages[3].seconds === null && r.stages[3].exit_code === null"
     assert_not_contains 'stage-ran-setup' "$STAGES_DIR/units.out"
 
+    # A removal of a directory that a step of the unit cache made, which fails,
+    # is a cache failure: the stage keeps the verdict of its units. tests/rm-fails.mjs
+    # makes the removal of each such directory fail after it removed it. In the
+    # lookup, each unit's <dir>.cached: every unit is still reused.
+    (
+      export NODE_OPTIONS="--import=$ROOT/tests/rm-fails.mjs" RM_FAILS_SUFFIX=.cached
+      cached_gate 'a gate whose removal of a restored unit pass fails'
+      assert_started 'a gate whose removal of a restored unit pass fails' ''
+      assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.includes('.cached: EIO') &&
+        r.stages[3].status === 'pass' && r.stages[3].units.every((u) => u.status === 'pass' && u.cache === 'reused')"
+    ) || exit 1
+    # In the store, each unit's <dir>.store: every unit passes, and each one is
+    # stored, so the next gate of the tree starts no unit.
+    (
+      export NODE_OPTIONS="--import=$ROOT/tests/rm-fails.mjs" RM_FAILS_SUFFIX=.store
+      after_commit 'a change before a store whose removal fails' 'echo "# store" >>units/list.sh' "$ALL"
+      assert_json "$RESULT" "r.cache.status === 'failed' && r.cache.reason.includes('.store: EIO') &&
+        r.stages[3].status === 'pass' && r.stages[3].exit_code === 0 && r.stages[3].units.every((u) => u.status === 'pass' && u.cache === 'ran')"
+    ) || exit 1
+    cached_gate 'the gate after a store whose removal failed'
+    assert_started 'the gate after a store whose removal failed' ''
+
     # With the cache, list runs before setup. A list that fails fails the stage
     # before its first unit; setup, which no other stage needed, says so.
     (
