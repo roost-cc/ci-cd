@@ -26,11 +26,16 @@
 #   UNITS_FIRST_TAKEN  the unit it names puts a file in the new directory
 #                      $CI_CD_UNIT_DIR.first, so the run cannot keep its first
 #                      run there
+#   UNITS_LEFTOVER_STORE  the unit it names puts a directory that the run
+#                      cannot remove in $CI_CD_UNIT_DIR.store
 set -eu
 marks=${UNITS_MARKS:-/dev/null}
 printf 'start %s %s\n' "$CI_CD_UNIT" "$CI_CD_UNIT_DIR" >>"$marks"
 if [ "$CI_CD_UNIT" = "${UNITS_LOCK:-}" ]; then chmod a-w "$CI_CD_UNIT_DIR/.."; fi
 if [ "$CI_CD_UNIT" = "${UNITS_FIRST_TAKEN:-}" ]; then mkdir -p "$CI_CD_UNIT_DIR.first" && : >"$CI_CD_UNIT_DIR.first/taken"; fi
+if [ "$CI_CD_UNIT" = "${UNITS_LEFTOVER_STORE:-}" ]; then
+  mkdir -p "$CI_CD_UNIT_DIR.store/sub" && : >"$CI_CD_UNIT_DIR.store/sub/f" && chmod 555 "$CI_CD_UNIT_DIR.store/sub"
+fi
 if [ -n "${UNITS_HANG:-}" ]; then sleep 30.5151; fi
 sleep "${UNITS_SLEEP:-0.3}"
 echo "unit-output $CI_CD_UNIT"

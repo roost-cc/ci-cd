@@ -4,7 +4,17 @@
 #   fail   prints a name and exits 3
 #   empty  prints only empty lines
 #   twice  prints tests/a.test.sh twice
+# UNITS_LEFTOVER_CACHED names a unit: in the run's directory, the list puts a
+# directory that the run cannot remove at the place of the unit's <dir>.cached.
 set -eu
+if [ -n "${UNITS_LEFTOVER_CACHED:-}" ]; then
+  hash=$(printf '%s' "$UNITS_LEFTOVER_CACHED" | sha256sum | cut -c1-16)
+  for run in .git/ci-cd/gate/*.run-??????; do
+    mkdir -p "$run/unit/units/$hash.cached/sub"
+    : >"$run/unit/units/$hash.cached/sub/f"
+    chmod 555 "$run/unit/units/$hash.cached/sub"
+  done
+fi
 case "${UNITS_LIST:-three}" in
   three) printf 'tests/a.test.sh\n\ntests/b.test.sh\ntests/c.test.sh\n' ;;
   fail)
