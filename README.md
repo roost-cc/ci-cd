@@ -261,9 +261,10 @@ the checkout they start in.
   The budget is 60 s; `--budget-seconds <n>`, valid only with `--mode fast`,
   changes it.
 
-In both modes, a stored stage with a pass for the tree does not run, unless
-the run is forced (`--force`), and `setup` runs only when a stored stage has
-to run; see
+In both modes, when the run uses the result cache and is not forced
+(`--force`), a stored stage with a pass for the tree does not run, and `setup`
+runs only when a stored stage has to run. A forced run, or a run that does not
+use the cache, runs every stage that is not skipped, `setup` too; see
 [The result cache](#the-result-cache).
 
 Without `--mode`, a `gate` that a push started (`PRE_COMMIT_REMOTE_BRANCH` is
@@ -316,8 +317,9 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   tree: once a stage, `setup` too, changes the checkout, no later stage is
   reused or stored in that run.
 - **`setup`** is never stored. It runs directly before the first stored stage
-  that must run. When every stored stage is reused or skipped, `setup` does
-  not run: its status is `skip`, with the reason
+  that must run. In a forced run, and in a run that does not use the cache,
+  every stored stage must run, so `setup` always runs. When every stored stage is
+  reused or skipped, `setup` does not run: its status is `skip`, with the reason
   `no stored stage had to run: each one was reused or skipped`. The fast
   mode's own rule (no lockfile changed) is asked first.
 - **`coverage` and `vulns`** are never stored. Each one runs in every full-mode
