@@ -38,12 +38,12 @@
       "additionalProperties": false,
       "properties": {
         "location": {
-          "description": "The directory that holds the stored results. A relative path starts at this config's directory.",
+          "description": "The directory that holds the stored passes. A relative path starts at this config's directory.",
           "type": "string",
           "minLength": 1
         },
         "keep_days": {
-          "description": "A stored result that no run used for this many days is removed.",
+          "description": "A stored pass that no run used for this many days is removed.",
           "type": "integer",
           "minimum": 1
         },

@@ -1023,8 +1023,8 @@ value must read `<n> days`, for example `"7 days"`; anything else is an error.
 
 `cache` is required, and each of its three keys must be set:
 
-- `location`: the directory that holds the gate's stored results.
-- `keep_days`: a whole number above 0. A stored result that no run used for
+- `location`: the directory that holds the gate's stored passes.
+- `keep_days`: a whole number above 0. A stored pass that no run used for
   this many days is removed.
 - `run_log`: the directory that holds the records of the gate's runs (see
   [The run log](#the-run-log)).
