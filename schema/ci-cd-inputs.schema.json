@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-inputs.schema.json",
+  "title": "ci-cd-inputs/v1: the files that one run of a unit read. A unit's command writes it; the result cache keeps each list of a unit's inputs in this form.",
+  "description": "an inputs file holds schema and files",
+  "type": "object",
+  "required": ["schema", "files"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "ci-cd-inputs/v1" },
+    "files": {
+      "title": "Each file that the unit read: an absolute path, or a path from the directory of .ci-cd.json. A path that git does not track is dropped.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}
