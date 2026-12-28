@@ -319,6 +319,59 @@ describe("the lists of a unit's inputs", () => {
       assert.deepEqual(failures, [], `round ${round}`);
     }
   });
+
+  // A directory outside the cache with old files that a removal of old lists
+  // would take: an unfinished list, a list, and another file.
+  function outsideDir(t) {
+    const dir = tempDir(t, 'ci-cd-cache-outside-');
+    const names = ['.tmp-unrelated', `${'a'.repeat(64)}.json`, 'other'];
+    const past = new Date(Date.now() - 40 * DAY_MS);
+    for (const name of names) {
+      writeFileSync(join(dir, name), '{ "schema": "ci-cd-inputs/v1", "files": [] }\n');
+      utimesSync(join(dir, name), past, past);
+    }
+    return { dir, names };
+  }
+
+  test('a unit directory that is a symbolic link is a failure, and nothing outside the cache goes', async (t) => {
+    const { cache, location, failures } = newCache(t, { keepDays: 30 });
+    const real = await cache.writeList(id, ['lib/a.js']);
+    const past = new Date(Date.now() - 40 * DAY_MS);
+    utimesSync(join(location, 'units', id, real), past, past);
+    const outside = outsideDir(t);
+    const linked = 'b'.repeat(64);
+    symlinkSync(outside.dir, join(location, 'units', linked));
+    await cache.removeOld();
+    assert.deepEqual(readdirSync(outside.dir).sort(), outside.names.sort());
+    // The real directory's old list goes, and so does the directory.
+    assert.equal(existsSync(join(location, 'units', id)), false);
+    assert.deepEqual(
+      failures.map((failure) => failure.path),
+      [join(location, 'units', linked)],
+    );
+    // A read and a write of the linked unit's lists fail too, and write nothing there.
+    assert.deepEqual(await cache.lists(linked), []);
+    assert.equal(await cache.writeList(linked, ['lib/a.js']), null);
+    assert.deepEqual(readdirSync(outside.dir).sort(), outside.names.sort());
+    assert.equal(failures.length, 3);
+  });
+
+  test('a units directory that is a symbolic link is a failure, and nothing outside the cache goes', async (t) => {
+    const { cache, location, failures } = newCache(t, { keepDays: 30 });
+    const outside = outsideDir(t);
+    const linked = 'b'.repeat(64);
+    mkdirSync(join(outside.dir, linked));
+    const inner = outsideDir(t);
+    for (const name of inner.names) cpSync(join(inner.dir, name), join(outside.dir, linked, name), { preserveTimestamps: true });
+    mkdirSync(location, { recursive: true });
+    symlinkSync(outside.dir, join(location, 'units'));
+    await cache.removeOld();
+    assert.deepEqual(readdirSync(join(outside.dir, linked)).sort(), inner.names.sort());
+    assert.deepEqual(readdirSync(outside.dir).sort(), [...outside.names, linked].sort());
+    assert.ok(failures.length > 0);
+    assert.equal(await cache.writeList(id, ['lib/a.js']), null);
+    assert.equal(existsSync(join(outside.dir, id)), false);
+  });
 });
 
 describe('a clean checkout', () => {
