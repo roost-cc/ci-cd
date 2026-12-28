@@ -250,7 +250,7 @@
       "properties": {
         "units": { "$ref": "#/$defs/units" },
         "reports": {
-          "description": "a test stage's reports are junit and coverage, the paths its commands write them to, relative to its working directory",
+          "description": "a test stage's reports are junit and coverage, the paths its commands write them to, relative to its working directory; for a stage with units, one path each inside the unit's CI_CD_UNIT_DIR",
           "type": "object",
           "required": ["junit", "coverage"],
           "additionalProperties": false,

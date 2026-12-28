@@ -173,7 +173,9 @@ Every v1 key keeps its meaning, with these changes:
   error, and so is `skip_if_missing`. `setup` also names
   its `lockfiles`, the files whose change makes the fast check run it. The test
   stages `unit`, `integration` and `e2e` also name their `reports`: `junit`
-  and `coverage`, paths relative to the stage's working directory. Each is a
+  and `coverage`, paths relative to the stage's working directory, or, for a
+  stage with `units`, one path each inside the unit's `CI_CD_UNIT_DIR` (see
+  [Units](#units)). Each is a
   path, or a list of paths for a stage that runs more than one test runner; a
   list is not empty and holds no empty or repeated path. All test stages write
   one coverage format, LCOV (`.lcov`, `.info`) or Cobertura (`.xml`), also
@@ -674,7 +676,10 @@ testcases of all the stage's JUnit reports; a run that leaves out one of them
 gives no testcases, so it records no flake. Before the stage runs, `gate`
 deletes the report files the stage declares, so a report from an earlier run
 never counts. A test stage whose commands pass but whose report is missing
-fails. A failed test stage keeps the reports it wrote.
+fails. A failed test stage keeps the reports it wrote. A stage with `units`
+collects no `<stage>/junit.xml`: each unit's reports stay in its own
+directory, `<stage>/units/<hash>/`, its `CI_CD_UNIT_DIR` (see
+[Units](#units)).
 
 The reports directory is `$CI_ARTIFACTS_DIR/gate` when `CI_ARTIFACTS_DIR` is
 set, else `<git-common-dir>/ci-cd/gate/<commit>/`, beside the check records.
@@ -828,7 +833,9 @@ opens no bug.
   fails in another way gets no rerun: for example, its commands pass but a
   report is missing, or a required tool or environment variable is missing.
   The first run's JUnit report stays as `<stage>/junit.first.xml`, or as
-  `<stage>/junit-<n>.first.xml` for item `n` of a list. Each test that
+  `<stage>/junit-<n>.first.xml` for item `n` of a list; a unit that runs
+  again keeps its first run's whole directory as `<stage>/units/<hash>.first/`
+  (see [Units](#units)). Each test that
   failed in the first run and passed in the rerun is a flake: it goes in
   `gate.json` `flakes` with its stage. When two testcases share one test ID,
   the ID is no flake while one of them still fails in the rerun. A quarantined test is never a flake,
@@ -925,8 +932,11 @@ How a stage with units runs:
 
 1. The gate runs `list` and checks its names. The tools of `list` and of
    `command`, and the stage's `required_tools` and `required_env`, are checked
-   once for the stage. With the cache, both happen before `setup`, so `list`
-   must not need what `setup` makes (see
+   once for the stage. Both happen before `setup` when `setup` is still
+   waiting: the run uses the cache, it is not forced, and no earlier stage
+   (for example a `lint` with no stored pass) has made `setup` run. Else
+   `setup` has run already. A run cannot tell in advance which case it is, so
+   `list` must not need what `setup` makes (see
    [Units in the cache](#units-in-the-cache)).
 2. With the cache, the gate looks up each unit, and a unit with a stored pass
    does not run (see [Units in the cache](#units-in-the-cache)). The other
