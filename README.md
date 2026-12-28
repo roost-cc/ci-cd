@@ -1057,8 +1057,9 @@ tenths. `--since` counts only the runs that finished on or after the start of
 that day, in UTC, as `finished` is. `--json` prints the rows as a JSON array
 of `{ "repo", "entry_point", "runs", "stages_ran", "seconds_ran",
 "stages_reused", "seconds_saved", "units_ran", "units_reused" }`. A line that
-is not JSON, not a record by its schema, or a record whose `finished` is no real time (such as month 19
-or February 31) is skipped, and one line on stderr says how many. In the
+is not JSON, not a record by its schema, or a record whose `finished` is no
+real time (such as month 19 or February 31) is skipped, and one line on
+stderr says how many. In the
 text table, a control character in a repo or an entry point, such as a line
 break, prints as a `\u` escape, so each row stays one line; `--json` keeps the
 value as it is. With no run
