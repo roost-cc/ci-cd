@@ -14,8 +14,10 @@ export GIT_CEILING_DIRECTORIES
 # must not write their reports there.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PRE_COMMIT PRE_COMMIT_REMOTE_BRANCH PRE_COMMIT_TO_REF PRE_COMMIT_FROM_REF CI_ARTIFACTS_DIR
 # The gate records what started it (gate.json entry_point); the suite's gates
-# are started by a command, whatever started the suite.
-unset CI_CD_ENTRY_POINT
+# are started by a command, whatever started the suite. A caller may force its
+# own gate with CI_CD_FORCE=1; the suite's gates must still read the cache, and
+# the forced cases set the variable themselves.
+unset CI_CD_ENTRY_POINT CI_CD_FORCE
 # The operator's shell may name a real deployment config. The suite's gates use
 # none, and the cases that need one write their own.
 unset CI_CD_DEPLOYMENT_CONFIG
