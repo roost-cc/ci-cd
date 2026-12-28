@@ -45,7 +45,10 @@ function newCache(t, { location = join(tempDir(t), 'cache'), keepDays = 30 } = {
 
 // The reports of a pass of a test stage in these tests, as the cache checks
 // them: a JUnit report and the first of a list of coverage reports.
-const NAMES = { required: ['coverage-1.lcov', 'junit.xml'], retried: ['junit.first.xml'] };
+const NAMES = {
+  required: ['coverage-1.lcov', 'junit.xml'],
+  retried: ['junit.first.xml'],
+};
 // The reports of a pass of a stage that collects none.
 const NO_REPORTS = { required: [], retried: [] };
 
@@ -89,7 +92,10 @@ describe('the deployment config', () => {
   async function load(t, cache) {
     const dir = tempDir(t);
     writeFileSync(join(dir, 'ages.json'), '{ "age": "7 days" }\n');
-    const config = { release_age: { file: 'ages.json', key: 'age' }, ...(cache === undefined ? {} : { cache }) };
+    const config = {
+      release_age: { file: 'ages.json', key: 'age' },
+      ...(cache === undefined ? {} : { cache }),
+    };
     const path = join(dir, 'deployment.json');
     writeFileSync(path, JSON.stringify(config));
     const saved = process.env[DEPLOYMENT_CONFIG_ENV];
@@ -105,8 +111,16 @@ describe('the deployment config', () => {
   }
 
   test('returns the cache block with absolute paths', async (t) => {
-    const { dir, loaded } = await load(t, { location: '../c', keep_days: 30, run_log: '/var/runs' });
-    assert.deepEqual(loaded.cache, { location: join(dir, '..', 'c'), runLog: '/var/runs', keepDays: 30 });
+    const { dir, loaded } = await load(t, {
+      location: '../c',
+      keep_days: 30,
+      run_log: '/var/runs',
+    });
+    assert.deepEqual(loaded.cache, {
+      location: join(dir, '..', 'c'),
+      runLog: '/var/runs',
+      keepDays: 30,
+    });
   });
 
   const bad = [
@@ -129,7 +143,10 @@ describe('the deployment config', () => {
     test(`the schema refuses ${name} too`, async () => {
       const { default: Ajv2020 } = await import('ajv/dist/2020.js');
       const schema = JSON.parse(readFileSync(new URL('schema/ci-cd-deployment.schema.json', ROOT), 'utf8'));
-      const config = { release_age: { file: 'ages.json', key: 'age' }, ...(cache === undefined ? {} : { cache }) };
+      const config = {
+        release_age: { file: 'ages.json', key: 'age' },
+        ...(cache === undefined ? {} : { cache }),
+      };
       assert.equal(new Ajv2020().compile(schema)(config), false);
     });
   }
@@ -160,14 +177,26 @@ describe('the deployment schema', () => {
 });
 
 describe('the key', () => {
-  const parts = { tree: 'a'.repeat(40), stage: 'unit', mode: 'full', target: 'local', platform: 'linux/amd64' };
+  const parts = {
+    tree: 'a'.repeat(40),
+    stage: 'unit',
+    mode: 'full',
+    target: 'local',
+    platform: 'linux/amd64',
+  };
 
   test('is the same for the same parts, and SHA-256 hex', () => {
     assert.equal(cacheKey({ ...parts }), cacheKey({ ...parts }));
     assert.match(cacheKey(parts), SHA256_HEX);
   });
 
-  const changes = { tree: 'b'.repeat(40), stage: 'lint', mode: 'fast', target: 'ci', platform: 'linux/arm64' };
+  const changes = {
+    tree: 'b'.repeat(40),
+    stage: 'lint',
+    mode: 'fast',
+    target: 'ci',
+    platform: 'linux/arm64',
+  };
   for (const [name, value] of Object.entries(changes)) {
     test(`changes with ${name}`, () => {
       assert.notEqual(cacheKey({ ...parts, [name]: value }), cacheKey(parts));
@@ -182,7 +211,14 @@ describe('the key', () => {
 });
 
 describe("a unit's id and keys", () => {
-  const parts = { project: 'p', stage: 'unit', unit: 'tests/a.test.js', mode: 'full', target: 'local', platform: 'x' };
+  const parts = {
+    project: 'p',
+    stage: 'unit',
+    unit: 'tests/a.test.js',
+    mode: 'full',
+    target: 'local',
+    platform: 'x',
+  };
   const id = unitId(parts);
   const files = [
     ['lib/a.js', 'a'.repeat(40)],
@@ -210,11 +246,29 @@ describe("a unit's id and keys", () => {
   test('the list form changes with the common hash and with each file and its hash', () => {
     const key = unitKey(id, { common: 'c'.repeat(64), files });
     assert.match(key, SHA256_HEX);
-    assert.equal(unitKey(id, { common: 'c'.repeat(64), files: files.map((file) => [...file]) }), key);
+    assert.equal(
+      unitKey(id, {
+        common: 'c'.repeat(64),
+        files: files.map((file) => [...file]),
+      }),
+      key,
+    );
     assert.notEqual(unitKey(id, { common: 'd'.repeat(64), files }), key);
     assert.notEqual(unitKey(id, { common: 'c'.repeat(64), files: [files[0]] }), key);
-    assert.notEqual(unitKey(id, { common: 'c'.repeat(64), files: [files[0], ['lib/gone.js', 'b'.repeat(40)]] }), key);
-    assert.notEqual(unitKey(unitId({ ...parts, unit: 'other' }), { common: 'c'.repeat(64), files }), key);
+    assert.notEqual(
+      unitKey(id, {
+        common: 'c'.repeat(64),
+        files: [files[0], ['lib/gone.js', 'b'.repeat(40)]],
+      }),
+      key,
+    );
+    assert.notEqual(
+      unitKey(unitId({ ...parts, unit: 'other' }), {
+        common: 'c'.repeat(64),
+        files,
+      }),
+      key,
+    );
   });
 
   test('the tree form changes with the tree, and is not a list form', () => {
@@ -239,7 +293,10 @@ describe("the lists of a unit's inputs", () => {
       { name: first, files: ['lib/a.js'] },
     ]);
     const text = readFileSync(join(location, 'units', id, first), 'utf8');
-    assert.deepEqual(JSON.parse(text), { schema: 'ci-cd-inputs/v1', files: ['lib/a.js'] });
+    assert.deepEqual(JSON.parse(text), {
+      schema: 'ci-cd-inputs/v1',
+      files: ['lib/a.js'],
+    });
     assert.equal(first, `${createHash('sha256').update(text).digest('hex')}.json`);
     // Written again, the first list is marked as used, and comes first.
     assert.equal(await cache.writeList(id, ['lib/a.js']), first);
@@ -279,7 +336,12 @@ describe("the lists of a unit's inputs", () => {
     const { cache, location, failures } = newCache(t, { keepDays: 2 });
     const kept = await cache.writeList(id, ['lib/a.js']);
     const old = await cache.writeList(id, ['lib/b.js']);
-    const other = unitId({ project: 'p', stage: 'unit', unit: 'b', mode: 'full' });
+    const other = unitId({
+      project: 'p',
+      stage: 'unit',
+      unit: 'b',
+      mode: 'full',
+    });
     const alone = await cache.writeList(other, ['lib/c.js']);
     const unfinished = join(location, 'units', id, '.tmp-left');
     writeFileSync(unfinished, '{}');
@@ -299,7 +361,12 @@ describe("the lists of a unit's inputs", () => {
       const second = openCache({ location, keepDays: 30 }, (path, error) => failures.push({ path, error }));
       const past = new Date(Date.now() - 40 * DAY_MS);
       for (let unit = 0; unit < 5; unit += 1) {
-        const other = unitId({ project: 'p', stage: 'unit', unit: `u${unit}`, mode: 'full' });
+        const other = unitId({
+          project: 'p',
+          stage: 'unit',
+          unit: `u${unit}`,
+          mode: 'full',
+        });
         const name = await first.writeList(other, ['lib/a.js']);
         utimesSync(join(location, 'units', other, name), past, past);
       }
@@ -352,7 +419,9 @@ describe("the lists of a unit's inputs", () => {
     mkdirSync(join(outside.dir, linked));
     const inner = outsideDir(t);
     for (const name of inner.names)
-      cpSync(join(inner.dir, name), join(outside.dir, linked, name), { preserveTimestamps: true });
+      cpSync(join(inner.dir, name), join(outside.dir, linked, name), {
+        preserveTimestamps: true,
+      });
     mkdirSync(location, { recursive: true });
     symlinkSync(outside.dir, join(location, 'units'));
     await cache.removeOld();
@@ -449,10 +518,20 @@ describe('an entry', () => {
     const dir = repo(t);
     const { cache, location, failures } = newCache(t);
     const { pass: stored, reports } = pass(t, dir);
-    const key = unitKey(unitId({ project: 'p', stage: 'unit', unit: 'tests/a.test.js', mode: 'full' }), {
+    const key = unitKey(
+      unitId({
+        project: 'p',
+        stage: 'unit',
+        unit: 'tests/a.test.js',
+        mode: 'full',
+      }),
+      {
+        tree: stored.tree,
+      },
+    );
+    const identity = unitIdentity(stored, 'tests/a.test.js', {
       tree: stored.tree,
     });
-    const identity = unitIdentity(stored, 'tests/a.test.js', { tree: stored.tree });
     assert.equal(await cache.store({ ...stored, unit: 'tests/a.test.js', key }, reports, NAMES, identity), key);
     const entry = await cache.lookup(key, NAMES, identity);
     assert.equal(entry.unit, 'tests/a.test.js');
@@ -464,7 +543,9 @@ describe('an entry', () => {
     assert.deepEqual(await validateCacheEntry(stageEntry), []);
     // An entry under another key is no pass of this one.
     const other = 'e'.repeat(64);
-    cpSync(join(location, 'results', key), join(location, 'results', other), { recursive: true });
+    cpSync(join(location, 'results', key), join(location, 'results', other), {
+      recursive: true,
+    });
     assert.equal(await cache.lookup(other, NAMES, identity), null);
     assert.equal(failures.length, 1);
     assert.match(failures[0].error.message, new RegExp(`its key is ${key}`));
@@ -481,8 +562,18 @@ describe('an entry', () => {
     const { cache, location, failures } = newCache(t);
     const { pass: stored, reports } = pass(t, dir);
     const unit = 'tests/a.test.js';
-    const id = unitId({ project: 'p', stage: 'unit', unit, mode: 'full', target: 'local', platform: 'linux/amd64' });
-    const listKey = unitKey(id, { common: 'c'.repeat(64), files: [['lib/a.js', 'a'.repeat(40)]] });
+    const id = unitId({
+      project: 'p',
+      stage: 'unit',
+      unit,
+      mode: 'full',
+      target: 'local',
+      platform: 'linux/amd64',
+    });
+    const listKey = unitKey(id, {
+      common: 'c'.repeat(64),
+      files: [['lib/a.js', 'a'.repeat(40)]],
+    });
     const treeKey = unitKey(id, { tree: stored.tree });
     const onList = unitIdentity(stored, unit);
     const onTree = unitIdentity(stored, unit, { tree: stored.tree });
@@ -543,7 +634,14 @@ describe('an entry', () => {
     const { cache, location, failures } = newCache(t);
     const { pass: stored, reports } = pass(t, dir);
     const unit = 'tests/a.test.js';
-    const id = unitId({ project: 'p', stage: 'unit', unit, mode: 'full', target: 'local', platform: 'linux/amd64' });
+    const id = unitId({
+      project: 'p',
+      stage: 'unit',
+      unit,
+      mode: 'full',
+      target: 'local',
+      platform: 'linux/amd64',
+    });
     const treeKey = unitKey(id, { tree: stored.tree });
     const onTree = unitIdentity(stored, unit, { tree: stored.tree });
     const edits = [
@@ -674,19 +772,29 @@ describe('an entry', () => {
       [
         'unit',
         (entry) =>
-          Object.assign(entry, { result: { ...entry.result, exit_code: 4 }, quarantined: quarantined('unit') }),
+          Object.assign(entry, {
+            result: { ...entry.result, exit_code: 4 },
+            quarantined: quarantined('unit'),
+          }),
         true,
       ],
       [
         'e2e',
-        (entry) => Object.assign(entry, { result: { ...entry.result, exit_code: 1 }, quarantined: quarantined('e2e') }),
+        (entry) =>
+          Object.assign(entry, {
+            result: { ...entry.result, exit_code: 1 },
+            quarantined: quarantined('e2e'),
+          }),
         true,
       ],
       // A flake failed and then passed in a rerun.
       [
         'unit',
         (entry) =>
-          Object.assign(entry, { result: { ...entry.result, reran: true }, flakes: [{ stage: 'unit', id: 'a' }] }),
+          Object.assign(entry, {
+            result: { ...entry.result, reran: true },
+            flakes: [{ stage: 'unit', id: 'a' }],
+          }),
         true,
       ],
     ]) {
@@ -880,6 +988,75 @@ describe('runs that use one key at the same time', () => {
   });
 });
 
+describe("a change that its caller's allowed() stops", () => {
+  // Holds the cache's lock at `location` in this process; resolves to a
+  // function that frees it.
+  async function holdLock(location) {
+    mkdirSync(location, { recursive: true });
+    let release;
+    let held;
+    const taken = new Promise((resolve) => {
+      held = resolve;
+    });
+    const done = withFileLock(join(location, 'lock'), () => {
+      held();
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    await taken;
+    return async () => {
+      release();
+      await done;
+    };
+  }
+
+  test('changes nothing when allowed() turns false while it waits for the lock', async (t) => {
+    const dir = repo(t);
+    const { cache, location, failures } = newCache(t);
+    const first = pass(t, dir);
+    const key = await cache.store(first.pass, first.reports, NAMES);
+    const entry = await cache.lookup(key, NAMES);
+    const entryJson = join(location, 'results', key, 'entry.json');
+    const old = new Date(Date.now() - 5 * DAY_MS);
+    utimesSync(entryJson, old, old);
+    const id = unitId({ project: 'p', stage: 'unit', unit: 'a', mode: 'full' });
+    let checkout = 'unchanged';
+    const allowed = () => checkout === 'unchanged';
+    let release = await holdLock(location);
+    const waiting = [
+      cache.remove(key, undefined, allowed),
+      cache.restore(entry, join(tempDir(t), 'unit'), allowed),
+      cache.writeList(id, ['lib/a.js'], allowed),
+    ];
+    // The checkout changes while each one waits for the lock.
+    checkout = 'changed';
+    await release();
+    assert.deepEqual(await Promise.all(waiting), [null, false, null]);
+    assert.equal((await cache.lookup(key, NAMES)).commit, first.pass.commit);
+    assert.ok(Date.now() - statSync(entryJson).mtimeMs > DAY_MS, 'the restore marked the entry as used');
+    assert.deepEqual(await cache.lists(id), []);
+    // A store that replaces an unusable entry takes the lock: it replaces
+    // nothing when the checkout changes while it waits.
+    writeFileSync(entryJson, '{ not json');
+    checkout = 'unchanged';
+    release = await holdLock(location);
+    const storing = cache.store({ ...first.pass, commit: 'f'.repeat(40) }, first.reports, NAMES, undefined, allowed);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    checkout = 'changed';
+    await release();
+    assert.equal(await storing, null);
+    assert.equal(readFileSync(entryJson, 'utf8'), '{ not json');
+    // A store into a free key changes nothing either once allowed() is false.
+    assert.equal(
+      await cache.store({ ...first.pass, stage: 'integration' }, first.reports, NAMES, undefined, allowed),
+      null,
+    );
+    assert.equal(existsSync(join(location, 'results', cacheKey({ ...first.pass, stage: 'integration' }))), false);
+    assert.deepEqual(failures, []);
+  });
+});
+
 describe('a kernel lock', () => {
   const LOCK_MODULE = new URL('../lib/file-lock.mjs', import.meta.url).href;
   // A process of its own that takes the lock, prints "held", and keeps it
@@ -978,7 +1155,13 @@ describe('a store', () => {
       const key = await cache.store({ ...rest, ...missing }, reports, NAMES);
       assert.equal(
         key,
-        cacheKey({ tree: rest.tree, stage: rest.stage, mode: rest.mode, target: null, platform: null }),
+        cacheKey({
+          tree: rest.tree,
+          stage: rest.stage,
+          mode: rest.mode,
+          target: null,
+          platform: null,
+        }),
       );
       const entry = await cache.lookup(key, NAMES);
       assert.equal(entry.target, null);
@@ -1172,7 +1355,10 @@ describe('a location that cannot be read or written', () => {
     const key = cacheKey(stored);
 
     assert.equal(await cache.lookup(key, NAMES), null);
-    const entry = { key, reports: [{ name: 'junit.xml', sha256: '0'.repeat(64) }] };
+    const entry = {
+      key,
+      reports: [{ name: 'junit.xml', sha256: '0'.repeat(64) }],
+    };
     assert.equal(await cache.restore(entry, join(tempDir(t), 'reports')), false);
     assert.equal(await cache.store(stored, reports, NAMES), null);
     const id = unitId({ project: 'p', stage: 'unit', unit: 'a', mode: 'full' });
