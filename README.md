@@ -893,13 +893,18 @@ are each one path:
 - `concurrency` is how many units run at the same time, a whole number above 0.
 - `reports` names the unit's JUnit report and coverage report, as paths inside
   `CI_CD_UNIT_DIR`. `ci validate` refuses an absolute path and a path with a
-  `.` or `..` segment, here and in `inputs`.
+  `.` or `..` segment, here and in `inputs`, and a `junit` and a `coverage`
+  that name the same path. When the unit has run, each report must be a
+  regular file of its own inside `CI_CD_UNIT_DIR`, also after each symbolic
+  link on its path is resolved; else the report is missing.
 - `inputs` says where the unit's command leaves the files that the unit read,
   inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
   `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).
   The run removes that directory after it has read it, so `ci validate`
   refuses a `v8_coverage` that is one of the two reports or a directory that
-  holds one.
+  holds one. The run reads, and removes, only an inputs file or a directory
+  that is inside `CI_CD_UNIT_DIR` after symbolic links are resolved, and a
+  directory that holds no report; else the unit has no valid inputs.
 - `discovered` and `ignored` are lists of git pathspecs, taken from the
   directory of `.ci-cd.json`. Each may be empty. `discovered` names the files
   that a unit's inputs can name; `ignored` names the files that no unit reads.
@@ -937,7 +942,8 @@ How a stage with units runs:
    unit's own reports: the quarantine rule, the retry rule and the flake rule.
    Test IDs are taken as for the stage. A unit that fails only on quarantined
    tests passes. A unit whose command exits 0 but leaves a report missing
-   fails, and gets no rerun.
+   fails, and gets no rerun; a report that is no regular file of its own
+   inside `CI_CD_UNIT_DIR` counts as missing.
 5. In the full mode, each unit that the retry rule runs again runs once more,
    after the other units have ended and with no other unit beside it. The
    second run decides. The first run's directory stays beside it, as

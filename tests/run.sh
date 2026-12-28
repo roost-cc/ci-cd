@@ -328,6 +328,12 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses_units inputs-v8-above-junit \
     'c.stages.unit.reports.junit = "out//junit.xml"; c.stages.unit.units.inputs = { v8_coverage: "out" }' \
     "stages.unit.units.inputs.v8_coverage: must not be or hold reports.junit, $holds"
+  # Each report is a file of its own: junit and coverage never name the same path.
+  refuses_units reports-shared 'c.stages.unit.reports.junit = "out//r.lcov"; c.stages.unit.reports.coverage = "out/r.lcov"' \
+    'stages.unit.reports: junit and coverage must not name the same file: out/r.lcov'
+  refuses_units reports-shared-list \
+    'c.stages.integration.reports.junit = ["out/a.xml", "out/b.info"]; c.stages.integration.reports.coverage = ["out/./b.info"]' \
+    'stages.integration.reports: junit and coverage must not name the same file: out/./b.info'
   # A pathspec of discovered or ignored stays inside the directory of .ci-cd.json:
   # no pathspec magic, no absolute path and no .. segment.
   pathspec='must be a glob inside the directory of .ci-cd.json, with no leading : or /, and no .. segment'
@@ -4086,6 +4092,17 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_not_contains 'running it once more' "$STAGES_DIR/units.out"
     test "$(starts tests/c.test.sh)" = 1 || fail "a unit with a report missing must not run again: $(cat "$UNITS_MARKS")"
     assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.stages[3].exit_code === 0"
+    assert_json "$RESULT" "r.stages[3].units.map((u) => u.status + ':' + u.reran).join(' ') === 'pass:false pass:false fail:false'"
+  ) || exit 1
+  # A report is a file of its own: directories at the paths of both reports
+  # are missing reports too.
+  (
+    export UNITS_REPORT_DIRS=tests/c.test.sh
+    units_gate --mode full
+    assert_code 1 "a unit that passes with directories at its reports' paths"
+    assert_contains "$STAGES_DIR/units.out" \
+      'ci-cd: unit tests/c.test.sh: its commands passed, and a report is missing: junit.xml, coverage.lcov'
+    assert_not_contains 'running it once more' "$STAGES_DIR/units.out"
     assert_json "$RESULT" "r.stages[3].units.map((u) => u.status + ':' + u.reran).join(' ') === 'pass:false pass:false fail:false'"
   ) || exit 1
 

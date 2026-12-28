@@ -18,6 +18,8 @@
 #   UNITS_BAD_INPUTS   the unit it names writes an inputs file without files
 #   UNITS_DIRTY        the unit it names writes the untracked file dirty.txt
 #                      into the checkout
+#   UNITS_REPORT_DIRS  the unit it names passes and leaves directories at the
+#                      paths of both reports
 #   UNITS_LOCK         the unit it names makes the directory above
 #                      $CI_CD_UNIT_DIR read-only, so no later unit's directory
 #                      can be made
@@ -68,5 +70,9 @@ case "$CI_CD_UNIT" in
     ;;
 esac
 if [ "$CI_CD_UNIT" = "${UNITS_DIRTY:-}" ]; then : >dirty.txt; fi
+if [ "$CI_CD_UNIT" = "${UNITS_REPORT_DIRS:-}" ]; then
+  rm -f "$CI_CD_UNIT_DIR/junit.xml" "$CI_CD_UNIT_DIR/coverage.lcov"
+  mkdir "$CI_CD_UNIT_DIR/junit.xml" "$CI_CD_UNIT_DIR/coverage.lcov"
+fi
 printf 'end %s\n' "$CI_CD_UNIT" >>"$marks"
 [ "$works" = pass ] && [ "$slow" = pass ]
