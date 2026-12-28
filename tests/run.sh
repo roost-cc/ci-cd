@@ -2166,6 +2166,15 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     git -C "$STAGES_DIR/$1" update-ref refs/remotes/origin/main HEAD
     git -C "$STAGES_DIR/$1" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
   }
+  # Writes the deployment config $2 in the directory $1, with the cache
+  # location $3 and the run log $4 (default runs), and its release-age policy,
+  # policy.json, beside it.
+  deployment_config() {
+    mkdir -p "$1"
+    printf '{ "releaseAge": "7 days" }\n' >|"$1/policy.json"
+    printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "%s", "keep_days": 30, "run_log": "%s" } }\n' \
+      "$3" "${4:-runs}" >|"$1/$2"
+  }
   # Applies the JS statements $2 to the repo $1's .ci-cd.json, as `c`.
   edit_config() {
     node -e '
@@ -2610,10 +2619,8 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   # (Ctrl-C).
   v2_repo signal gate-v2-full
   edit_config signal 'c.stages.lint.commands = ["true"]'
-  mkdir -p "$STAGES_DIR/signal-bin" "$STAGES_DIR/signal-deployment"
-  printf '{ "releaseAge": "7 days" }\n' >"$STAGES_DIR/signal-deployment/policy.json"
-  printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "cache", "keep_days": 30, "run_log": "runs" } }\n' \
-    >"$STAGES_DIR/signal-deployment/config.json"
+  mkdir -p "$STAGES_DIR/signal-bin"
+  deployment_config "$STAGES_DIR/signal-deployment" config.json cache
   signal_during_coverage() {
     printf '#!/bin/sh\necho run >>"%s"\nkill -%s "$PPID"\n%s\n' "$STAGES_DIR/signal-runs" "$1" "$3" \
       >|"$STAGES_DIR/signal-bin/diff-cover"
@@ -3017,14 +3024,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   (
     CACHE_DIR="$STAGES_DIR/cache"
     STORE="$CACHE_DIR/store/results"
-    mkdir -p "$CACHE_DIR"
-    printf '{ "releaseAge": "7 days" }\n' >"$CACHE_DIR/policy.json"
-    # Writes the deployment config $1 with the cache location $2 and the run log $3 (default runs).
-    cache_config() {
-      printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "%s", "keep_days": 30, "run_log": "%s" } }\n' \
-        "$2" "${3:-runs}" >|"$CACHE_DIR/$1"
-    }
-    cache_config config.json store
+    deployment_config "$CACHE_DIR" config.json store
     CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/config.json"
     export CI_CD_DEPLOYMENT_CONFIG
     # The number of entries of the stage $1 for the tree $2; with $3 = drop,
@@ -3321,7 +3321,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     git_commit "$STAGES_DIR/cached" read-only
     mkdir -p "$CACHE_DIR/read-only"
     chmod 555 "$CACHE_DIR/read-only"
-    cache_config read-only.json read-only
+    deployment_config "$CACHE_DIR" read-only.json read-only
     # The gate of HEAD with the read-only cache, then with no cache: both exit $1 with the verdict $2.
     read_only_gate() {
       (
@@ -3791,7 +3791,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     if test "$(id -u)" -ne 0; then
       mkdir -p "$CACHE_DIR/runs-read-only"
       chmod 555 "$CACHE_DIR/runs-read-only"
-      cache_config runs-read-only.json store runs-read-only
+      deployment_config "$CACHE_DIR" runs-read-only.json store runs-read-only
       (
         CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/runs-read-only.json"
         for verdict in pass fail; do
@@ -3873,7 +3873,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_contains "$STAGES_DIR/stats.err" "Unknown option: $option"
     done
     # With no run log, no row and exit 0.
-    cache_config no-runs.json store no-runs
+    deployment_config "$CACHE_DIR" no-runs.json store no-runs
     (
       CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/no-runs.json"
       stats
@@ -3884,7 +3884,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     ) || exit 1
     # A run log that is a file, not a directory: one ci-cd line that names it, no stack trace.
     printf '' >|"$CACHE_DIR/runs-file"
-    cache_config runs-file.json store runs-file
+    deployment_config "$CACHE_DIR" runs-file.json store runs-file
     (
       CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/runs-file.json"
       stats
@@ -4095,10 +4095,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   # commit changes one of them or a file that every unit reads. Each unit's
   # inputs file names the unit's own file in tests/ (units/unit.sh).
   (
-    mkdir -p "$STAGES_DIR/units-cache"
-    printf '{ "releaseAge": "7 days" }\n' >"$STAGES_DIR/units-cache/policy.json"
-    printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "store", "keep_days": 30, "run_log": "runs" } }\n' \
-      >"$STAGES_DIR/units-cache/config.json"
+    deployment_config "$STAGES_DIR/units-cache" config.json store
     CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/units-cache/config.json"
     export CI_CD_DEPLOYMENT_CONFIG
     UNITS_STORE="$STAGES_DIR/units-cache/store"
@@ -4345,6 +4342,65 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     test "$setup_end" -lt "$unit_start" ||
       fail "setup must end before the unit stage starts: $(cat "$STAGES_DIR/units.out")"
     assert_json "$RESULT" "r.stages[0].seconds >= 2 && r.stages[3].seconds < r.stages[0].seconds"
+  ) || exit 1
+
+  # With units.inputs.v8_coverage, a unit's inputs are the scripts that its
+  # node --test processes loaded, from Node's V8 coverage. See
+  # tests/fixtures/gate-v2-units-node/README.md for what each unit loads.
+  (
+    deployment_config "$STAGES_DIR/node-cache" config.json store
+    CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/node-cache/config.json"
+    export CI_CD_DEPLOYMENT_CONFIG
+    NODE_REPO="$STAGES_DIR/node"
+    v2_repo node gate-v2-units-node
+    mkdir -p "$NODE_REPO/node_modules/dep"
+    printf '{ "name": "dep", "main": "index.js" }\n' >"$NODE_REPO/node_modules/dep/package.json"
+    printf 'module.exports = "dep";\n' >"$NODE_REPO/node_modules/dep/index.js"
+    # Commits the change that the shell command $2 makes in the repo, as $1,
+    # and runs a gate whose units must have the cache values $3, a then b.
+    node_gate() {
+      (cd "$NODE_REPO" && eval "$2")
+      git_commit "$NODE_REPO" "$1"
+      covered 100 100
+      v2_gate node --mode full
+      assert_code 0 "the gate after $1"
+      assert_gate_schema "$RESULT"
+      assert_json "$RESULT" "r.stages[3].units.map((u) => u.name + ':' + u.cache).join(' ') === '$3'"
+    }
+
+    # The first gate runs both units. Each unit's list holds the files of the
+    # repo that its processes loaded, a child process's too, and no file under
+    # node_modules. The run removes each unit's V8 coverage directory after it
+    # has read it, and keeps the unit's reports.
+    node_gate 'the first commit' 'true' 'tests/a.test.js:ran tests/b.test.js:ran'
+    node -e '
+      const fs = require("node:fs"), path = require("node:path");
+      const dir = process.argv[1];
+      const lists = fs.readdirSync(dir).flatMap((id) =>
+        fs.readdirSync(path.join(dir, id)).map((name) => JSON.parse(fs.readFileSync(path.join(dir, id, name), "utf8")).files.join(" ")));
+      const want = ["lib/a.js tests/a.test.js", "lib/b.js lib/child.js tests/b.test.js"];
+      if (JSON.stringify(lists.sort()) !== JSON.stringify(want)) {
+        console.error(JSON.stringify(lists));
+        process.exit(1);
+      }
+    ' "$STAGES_DIR/node-cache/store/units" || fail "each unit's list must hold the files that its processes loaded"
+    for unit in tests/a.test.js tests/b.test.js; do
+      test ! -e "$(unit_dir "$unit")/v8" || fail "the run must remove the V8 coverage directory of $unit"
+      assert_contains "$(unit_dir "$unit")/junit.xml" '<testcase'
+      assert_contains "$(unit_dir "$unit")/coverage.lcov" 'SF:lib/'
+    done
+
+    # A change to a module that only a.test.js imports runs a and reuses b.
+    node_gate 'a change to lib/a.js' "printf '// changed\n' >>lib/a.js" 'tests/a.test.js:ran tests/b.test.js:reused'
+    # A change to the file that only b's child process loads runs b and reuses a.
+    node_gate 'a change to lib/child.js' "printf '// changed\n' >>lib/child.js" 'tests/a.test.js:reused tests/b.test.js:ran'
+
+    # A unit that leaves no V8 coverage is stored under the tree's key, and
+    # the run prints the one line.
+    edit_config node 'c.stages.unit.units.command = c.stages.unit.units.command.replace("/v8", "/elsewhere")'
+    node_gate 'a command that writes its V8 coverage elsewhere' 'true' 'tests/a.test.js:ran tests/b.test.js:ran'
+    assert_contains "$STAGES_DIR/node.out" \
+      "ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (it wrote no V8 coverage), tests/b.test.js (it wrote no V8 coverage): each one is stored under the tree's key, and runs again after any commit"
   ) || exit 1
 ) || exit 1
 
