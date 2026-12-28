@@ -203,9 +203,19 @@ describe("a unit's id and keys", () => {
   test('the id is SHA-256 hex, and changes with each part', () => {
     assert.match(id, SHA256_HEX);
     assert.equal(unitId({ ...parts }), id);
-    const changes = { project: 'q', stage: 'integration', unit: 'tests/b.test.js', mode: 'fast', target: 'ci', platform: 'y' };
+    const changes = {
+      project: 'q',
+      stage: 'integration',
+      unit: 'tests/b.test.js',
+      mode: 'fast',
+      target: 'ci',
+      platform: 'y',
+    };
     for (const [name, value] of Object.entries(changes)) assert.notEqual(unitId({ ...parts, [name]: value }), id, name);
-    assert.equal(unitId({ ...parts, target: undefined, platform: undefined }), unitId({ ...parts, target: null, platform: null }));
+    assert.equal(
+      unitId({ ...parts, target: undefined, platform: undefined }),
+      unitId({ ...parts, target: null, platform: null }),
+    );
   });
 
   test('the list form changes with the common hash and with each file and its hash', () => {
@@ -289,6 +299,22 @@ describe("the lists of a unit's inputs", () => {
     assert.deepEqual(readdirSync(join(location, 'units', id)), [kept]);
     assert.equal(existsSync(join(location, 'units', other)), false);
     assert.deepEqual(failures, []);
+  });
+
+  test('two runs that remove old lists at the same time report no failure', async (t) => {
+    for (let round = 0; round < 10; round += 1) {
+      const { cache: first, location, failures } = newCache(t, { keepDays: 30 });
+      const second = openCache({ location, keepDays: 30 }, (path, error) => failures.push({ path, error }));
+      const past = new Date(Date.now() - 40 * DAY_MS);
+      for (let unit = 0; unit < 5; unit += 1) {
+        const other = unitId({ project: 'p', stage: 'unit', unit: `u${unit}`, mode: 'full' });
+        const name = await first.writeList(other, ['lib/a.js']);
+        utimesSync(join(location, 'units', other, name), past, past);
+      }
+      await Promise.all([first.removeOld(), second.removeOld()]);
+      assert.deepEqual(readdirSync(join(location, 'units')), []);
+      assert.deepEqual(failures, [], `round ${round}`);
+    }
   });
 });
 
