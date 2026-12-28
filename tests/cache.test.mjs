@@ -1,7 +1,7 @@
 // The result cache (lib/cache.mjs) and its block of the deployment config
 // (loadDeploymentConfig), on temporary git repos and a temporary location.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -26,26 +26,15 @@ import { RunnerError } from '../lib/runner-error.mjs';
 import { SHA256_HEX, validateCacheEntry } from '../lib/schemas.mjs';
 import { DAY_MS } from '../lib/time.mjs';
 import { DEPLOYMENT_CONFIG_ENV, loadDeploymentConfig } from '../lib/vulns-fix.mjs';
+import { git, repo as gitRepo } from './git-repo.mjs';
 import { tempDir as tempDirWithPrefix } from './temp-dir.mjs';
 
 const ROOT = new URL('..', import.meta.url);
-const AUTHOR = ['-c', 'user.name=t', '-c', 'user.email=t@t'];
 
 const tempDir = (t, prefix = 'ci-cd-cache-') => tempDirWithPrefix(t, prefix);
 
-function git(cwd, ...args) {
-  return execFileSync('git', [...AUTHOR, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-}
-
 /** A git repo in a new temp dir with `files` committed. */
-function repo(t, files = { 'a.txt': 'a\n', '.gitignore': 'ignored/\n' }) {
-  const dir = tempDir(t, 'ci-cd-cache-repo-');
-  git(dir, 'init', '-q', '-b', 'main');
-  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'init');
-  return dir;
-}
+const repo = (t, files = { 'a.txt': 'a\n', '.gitignore': 'ignored/\n' }) => gitRepo(t, files, 'ci-cd-cache-repo-');
 
 /** A cache in a new temp dir, and the failures it reported. */
 function newCache(t, { location = join(tempDir(t), 'cache'), keepDays = 30 } = {}) {
@@ -362,7 +351,8 @@ describe("the lists of a unit's inputs", () => {
     const linked = 'b'.repeat(64);
     mkdirSync(join(outside.dir, linked));
     const inner = outsideDir(t);
-    for (const name of inner.names) cpSync(join(inner.dir, name), join(outside.dir, linked, name), { preserveTimestamps: true });
+    for (const name of inner.names)
+      cpSync(join(inner.dir, name), join(outside.dir, linked, name), { preserveTimestamps: true });
     mkdirSync(location, { recursive: true });
     symlinkSync(outside.dir, join(location, 'units'));
     await cache.removeOld();
@@ -486,7 +476,7 @@ describe('an entry', () => {
     return { stage, unit, mode, target, platform, ...more };
   }
 
-  test("of a unit is found only by the identity of the pass that the caller asks for", async (t) => {
+  test('of a unit is found only by the identity of the pass that the caller asks for', async (t) => {
     const dir = repo(t);
     const { cache, location, failures } = newCache(t);
     const { pass: stored, reports } = pass(t, dir);

@@ -1,7 +1,6 @@
 // lib/units.mjs: the pool that runs the units of a stage a few at a time, the
 // classes of a tree's files for the units' keys, and a unit's inputs file.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -9,22 +8,12 @@ import { describe, test } from 'node:test';
 
 import { validateInputs } from '../lib/schemas.mjs';
 import { inPool, readInputsFile, unitFiles } from '../lib/units.mjs';
+import { git, repo as gitRepo } from './git-repo.mjs';
 import { tempDir } from './temp-dir.mjs';
-
-function git(cwd, ...args) {
-  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }).trim();
-}
 
 // A repo with `files` committed; returns its directory and its tree.
 function repo(t, files) {
-  const dir = tempDir(t, 'ci-cd-units-');
-  git(dir, 'init', '-q', '-b', 'main');
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(join(dir, name, '..'), { recursive: true });
-    writeFileSync(join(dir, name), text);
-  }
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-q', '-m', 'files');
+  const dir = gitRepo(t, files, 'ci-cd-units-');
   return { dir, tree: git(dir, 'rev-parse', 'HEAD^{tree}') };
 }
 
