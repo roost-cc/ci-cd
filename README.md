@@ -177,7 +177,9 @@ Every v1 key keeps its meaning, with these changes:
   path, or a list of paths for a stage that runs more than one test runner; a
   list is not empty and holds no empty or repeated path. All test stages write
   one coverage format, LCOV (`.lcov`, `.info`) or Cobertura (`.xml`), also
-  each item of a list.
+  each item of a list. A test stage may declare `units` in place of
+  `commands` and `helpers`: the gate then runs one command for each unit (see
+  [Units](#units)).
 - `coverage` and `vulns` are built in: they take settings, not commands.
   `coverage` sets `changed_lines` and `floor` (percentages, 0 to 100) and
   `exclude` (globs, may be empty). The `exclude` globs match a file's path
@@ -472,6 +474,8 @@ this run, and fails when there is none. It runs `diff-cover` each time with
 2. The total: `--compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904`
    (git's empty tree) and `--diff-range-notation=..`.
 3. The total again for each report on its own, also when there is only one.
+   The reports of the units of one stage count as one report here (see
+   [Units](#units)).
 
 Each figure is lines covered over lines counted, times 100, from
 `total_num_lines` and `total_num_violations` of the JSON report. The
@@ -550,7 +554,8 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
       "reran": false,
       "cache": "ran",
       "saved_seconds": null,
-      "from": null
+      "from": null,
+      "units": null
     }
   ],
   "flakes": [],
@@ -584,6 +589,8 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   and `from`, that run's `{ "environment", "commit", "finished" }`: its host
   name, the commit it ran on and when it stored the pass. For any other stage
   `saved_seconds` and `from` are `null`.
+- A test stage with units lists them in `units`; any other stage has
+  `units: null`. See [Units](#units).
 - The top-level `cache` is `{ "status", "reason", "tree", "environment" }`.
   `status` is `on` when the run used the cache, `off` when it did not (no
   deployment config, or a checkout that is not clean), and `failed` when the
@@ -676,6 +683,100 @@ checks it against
 
 A missing or invalid list fails the run before any stage starts, with the
 schema's message, and the run writes no `gate.json`.
+
+### Units
+
+A test stage (`unit`, `integration`, `e2e`) may declare `units` in place of
+`commands` and `helpers`. The gate then runs the stage as one command for each
+unit, for example one for each test file, several at the same time. Each unit
+has its own reports. A stage with `units` sets every key of `units`, sets no
+`commands` and no `helpers`, and its `reports.junit` and `reports.coverage`
+are each one path:
+
+```json
+"unit": {
+  "required_tools": ["node", "git"],
+  "units": {
+    "list": "git ls-files -- 'tests/*.test.js'",
+    "command": "sh tests/run-unit.sh",
+    "concurrency": 8,
+    "inputs": { "v8_coverage": "v8" },
+    "discovered": ["**/*.js"],
+    "ignored": ["**/*.md"],
+    "whole_tree": ["tests/sources.test.js"]
+  },
+  "reports": { "junit": "junit.xml", "coverage": "coverage.lcov" }
+}
+```
+
+- `list` is a shell command. The gate runs it in the stage's working
+  directory. Each line of its output that is not empty names one unit. The
+  stage fails, and no unit runs, when `list` exits non-zero, prints no name or
+  prints a name twice.
+- `command` is the shell command of one unit. The gate runs it in the stage's
+  working directory, once for each unit, with two more variables:
+  `CI_CD_UNIT`, the unit's name, and `CI_CD_UNIT_DIR`, a new, empty directory
+  for this unit. The unit passes when the command exits 0 and leaves both
+  reports.
+- `concurrency` is how many units run at the same time, a whole number above
+  0.
+- `reports` names the unit's JUnit report and coverage report, as paths inside
+  `CI_CD_UNIT_DIR`.
+- `inputs` says where the unit's command leaves the files that the unit read,
+  inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
+  `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).
+- `discovered` and `ignored` are lists of git pathspecs, taken from the
+  directory of `.ci-cd.json`. Each may be empty. `discovered` names the files
+  that a unit's inputs can name; `ignored` names the files that no unit reads.
+- `whole_tree` lists the units whose inputs are the whole tree, for example a
+  test that reads the source files as data. It may be empty. The stage fails,
+  and no unit runs, when it names a unit that `list` did not print.
+
+The gate does not yet read `inputs`, `discovered`, `ignored` and `whole_tree`
+to reuse the pass of one unit: it runs every unit of the stage in each run,
+and stores no pass of a stage with units. A stage without `units` is stored
+and reused as before (see [The result cache](#the-result-cache)). A `ci-cd`
+from before units refuses a `.ci-cd.json` that sets `units`.
+
+How a stage with units runs:
+
+1. The gate runs `list` and checks its names. The tools of `list` and of
+   `command`, and the stage's `required_tools` and `required_env`, are checked
+   once for the stage.
+2. The units run, `concurrency` at a time. Each unit's directory is
+   `<stage>/units/<first 16 hex digits of the SHA-256 of the unit's name>/` in
+   the reports directory, and it is the unit's `CI_CD_UNIT_DIR`.
+3. The gate holds each unit's output back. For a unit that passes, it prints
+   only `ci-cd: unit <name>: pass (<seconds> s)`. For a unit that fails, it
+   prints the line with `fail` and then the unit's whole output, stdout and
+   stderr in the order they came, never mixed with another unit's output.
+4. The quarantine rule and the flake rule of a test stage (see
+   [Retry and quarantine](#retry-and-quarantine)) apply to each unit, on the
+   unit's own JUnit report. Test IDs are taken as for the stage. A unit that
+   fails only on quarantined tests passes.
+5. In the full mode, each unit that failed runs once more, after the other
+   units have ended and with no other unit beside it. The second run decides.
+   The first run's directory stays beside it, as
+   `<stage>/units/<hash>.first/`. The fast mode never runs a unit again.
+6. The stage passes when every unit passed. Its `exit_code` is the exit code
+   of the first unit, in the list's order, that failed, else 0; it is `null`
+   when the stage failed before a unit ran.
+
+The `coverage` stage reads the coverage report of each unit of this run. Its
+rule that a report must count a line applies to the reports of the units of
+one stage together, in one `diff-cover` run, `coverage/total-<stage>.json`:
+one unit, such as one test file, may cover no counted line.
+
+A signal to a `gate` or `check` stops every unit command that runs, as it
+stops the one command of any other stage.
+
+In `gate.json`, a stage with units has `units`: one item for each unit that
+`list` named, in the list's order, with `name`, `status` (`pass` or `fail`),
+`cache` (`ran` or `reused`), `seconds` (both runs together, for a unit that
+ran twice), `saved_seconds` (`null` for a unit that ran) and `reran`. The list
+is empty when the stage failed before it had the names. Every other stage has
+`units: null`. The schema does not require `units`, so a `gate.json` from an
+older `ci-cd` stays valid.
 
 ## Commands
 

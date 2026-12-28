@@ -274,6 +274,36 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses blank-action-name 'actions[" "]: must not be blank'
   refuses blank-project-name 'project.name: must not be blank'
 
+  # A test stage with units sets the seven keys of units, no commands and no
+  # helpers, and one path for each report. Each variant of gate-v2-units below
+  # applies the JS statements $2 to its .ci-cd.json, as `c`, and breaks one rule.
+  run_ci gate-v2-units validate >"$V2_DIR/units.out"
+  assert_contains "$V2_DIR/units.out" "ci-cd: config valid:"
+  refuses_units() {
+    node -e '
+      const fs = require("node:fs");
+      const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      eval(process.argv[3]);
+      fs.writeFileSync(process.argv[2], JSON.stringify(c));
+    ' "$ROOT/tests/fixtures/gate-v2-units/.ci-cd.json" "$V2_DIR/units-$1.json" "$2"
+    if "$ROOT/bin/ci" validate --config "$V2_DIR/units-$1.json" >"$V2_DIR/units-$1.out" 2>&1; then
+      fail "validate must refuse units-$1.json"
+    fi
+    assert_contains "$V2_DIR/units-$1.out" "- $3"
+    test "$(grep -c '^- ' "$V2_DIR/units-$1.out")" = 1 || fail "expected one error for units-$1.json: $(cat "$V2_DIR/units-$1.out")"
+  }
+  for key in list command concurrency inputs discovered ignored whole_tree; do
+    refuses_units "no-$key" "delete c.stages.unit.units.$key" "stages.unit.units.$key: is required"
+  done
+  refuses_units commands 'c.stages.unit.commands = ["true"]' 'stages.unit.commands: is not allowed here'
+  refuses_units helpers 'c.stages.unit.helpers = { node: [{ script: "test" }] }' 'stages.unit.helpers: is not allowed here'
+  refuses_units concurrency-0 'c.stages.unit.units.concurrency = 0' 'stages.unit.units.concurrency: must be >= 1'
+  refuses_units inputs-both 'c.stages.unit.units.inputs.v8_coverage = "v8"' \
+    'stages.unit.units.inputs: must NOT have more than 1 properties'
+  refuses_units inputs-none 'c.stages.unit.units.inputs = {}' 'stages.unit.units.inputs: must NOT have fewer than 1 properties'
+  refuses_units junit-list 'c.stages.unit.reports.junit = ["junit.xml"]' 'stages.unit.reports.junit: must be string'
+  refuses_units coverage-list 'c.stages.unit.reports.coverage = ["coverage.lcov"]' 'stages.unit.reports.coverage: must be string'
+
   # promotion queue: the queue lands the repo's changes (v1 and v2).
   printf '{ "version": 1, "project": { "name": "queue" }, "promotion": "queue", "actions": {} }\n' >"$V2_DIR/queue-v1.json"
   "$ROOT/bin/ci" validate --config "$V2_DIR/queue-v1.json"
@@ -3841,6 +3871,208 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_contains "$STAGES_DIR/stats.err" \
         'stats reads the run log that the deployment config names: set CI_CD_DEPLOYMENT_CONFIG.'
     ) || exit 1
+  ) || exit 1
+
+  # A test stage with units runs one command for each unit; see
+  # tests/fixtures/gate-v2-units/units/unit.sh for the variables that pick a
+  # unit's outcome. Each unit appends its start and end lines to UNITS_MARKS.
+  v2_repo units gate-v2-units
+  UNITS_MARKS="$STAGES_DIR/units-marks"
+  UNITS_FLAKY_MARKER="$STAGES_DIR/units-flaky"
+  export UNITS_MARKS UNITS_FLAKY_MARKER
+  units_gate() {
+    rm -f "$UNITS_MARKS" "$UNITS_FLAKY_MARKER"
+    v2_gate units "$@"
+  }
+  # The unit directory of the unit $1 in the reports directory of RESULT.
+  unit_dir() {
+    printf '%s/unit/units/%s' "$(dirname "$RESULT")" "$(printf '%s' "$1" | sha256sum | cut -c1-16)"
+  }
+  # The number of starts of the unit $1 in UNITS_MARKS.
+  starts() {
+    grep -c "^start $1 " "$UNITS_MARKS" || true
+  }
+  # UNITS_MARKS never shows more than $1 units at once, and shows $1 at once at some time.
+  assert_at_most_running() {
+    node -e '
+      let running = 0, most = 0;
+      for (const line of require("node:fs").readFileSync(process.argv[1], "utf8").split("\n")) {
+        if (line.startsWith("start ")) most = Math.max(most, ++running);
+        if (line.startsWith("end ")) running--;
+      }
+      if (most !== Number(process.argv[2])) {
+        console.error(`at most ${most} units ran at once`);
+        process.exit(1);
+      }
+    ' "$UNITS_MARKS" "$1" || fail "at most $1 units must run at once: $(cat "$UNITS_MARKS")"
+  }
+
+  # Each unit that list prints starts once, with CI_CD_UNIT and its own new
+  # CI_CD_UNIT_DIR, at most concurrency (2) at once. A unit that passes prints
+  # one line and none of its output.
+  covered 100 100
+  units_gate --mode full
+  assert_code 0 "a gate whose units pass"
+  assert_gate_schema "$RESULT"
+  assert_stages "$RESULT" 'setup:pass lint:pass typecheck:skip unit:pass integration:pass e2e:skip coverage:pass vulns:pass'
+  for unit in tests/a.test.sh tests/b.test.sh tests/c.test.sh; do
+    test "$(starts "$unit")" = 1 || fail "the unit $unit must start once: $(cat "$UNITS_MARKS")"
+    test "$(grep "^start $unit " "$UNITS_MARKS" | cut -d' ' -f3 | sed -E 's/[.]run-[A-Za-z0-9]{6}//')" = "$(unit_dir "$unit")" ||
+      fail "the unit $unit must run in its own directory: $(cat "$UNITS_MARKS")"
+    assert_file_exists "$(unit_dir "$unit")/junit.xml"
+    assert_file_exists "$(unit_dir "$unit")/coverage.lcov"
+    grep -qE "^ci-cd: unit $unit: pass \([0-9]+([.][0-9])? s\)$" "$STAGES_DIR/units.out" ||
+      fail "the unit $unit must print its pass line: $(cat "$STAGES_DIR/units.out")"
+  done
+  test "$(grep -c '^start ' "$UNITS_MARKS")" = 3 || fail "three units must start: $(cat "$UNITS_MARKS")"
+  assert_at_most_running 2
+  assert_not_contains 'unit-output|unit-error' "$STAGES_DIR/units.out"
+  assert_json "$RESULT" "JSON.stringify(r.stages[3].units.map((u) => [u.name, u.status, u.cache, u.saved_seconds, u.reran])) ===
+    JSON.stringify(['a', 'b', 'c'].map((n) => ['tests/' + n + '.test.sh', 'pass', 'ran', null, false]))"
+  assert_json "$RESULT" "r.stages[3].units.every((u) => u.seconds > 0) && r.stages[3].exit_code === 0 && r.stages[3].reran === false"
+  assert_json "$RESULT" "r.stages.filter((s) => s.name !== 'unit').every((s) => s.units === null)"
+  # The coverage stage reads each unit's report. The units' reports of the stage
+  # count together, in one run: a unit's report that counts no line alone
+  # cannot fail the stage.
+  unit_reports="$(unit_dir tests/a.test.sh)/coverage.lcov $(unit_dir tests/b.test.sh)/coverage.lcov $(unit_dir tests/c.test.sh)/coverage.lcov"
+  test "$(diff_cover_args 1 | cut -d' ' -f1-4)" = "$unit_reports $(dirname "$RESULT")/integration/coverage.lcov" ||
+    fail "coverage must read each unit's report: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  test "$(diff_cover_args 3)" = \
+    "$unit_reports --ignore-staged --ignore-unstaged --compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904 --diff-range-notation=.. --format json:$(dirname "$RESULT")/coverage/total-unit.json" ||
+    fail "the unit reports must count together: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  test "$(wc -l <"$FAKE_DIFF_COVER_DIR/args")" -eq 4 || fail "diff-cover must run four times: $(cat "$FAKE_DIFF_COVER_DIR/args")"
+  # When the units' reports together count no line, the stage fails.
+  covered 100 100
+  printf '{"total_num_lines": 0, "total_num_violations": 0}\n' >|"$FAKE_DIFF_COVER_DIR/unit.json"
+  units_gate --mode full
+  assert_code 1 "units whose reports together count no line"
+  assert_contains "$STAGES_DIR/units.out" "ci-cd: coverage: the unit stage's coverage reports of its units count no line: "
+  rm "$FAKE_DIFF_COVER_DIR/unit.json"
+
+  # A unit that fails prints its line with fail and then its whole output. The
+  # fast mode runs it once.
+  (
+    export UNITS_FAIL=tests/a.test.sh
+    units_gate --mode fast
+    assert_code 1 "a fast check with a failed unit"
+    assert_gate_schema "$RESULT"
+    test "$(grep -A2 -E '^ci-cd: unit tests/a[.]test[.]sh: fail \([0-9.]+ s\)$' "$STAGES_DIR/units.out" | tail -n 2 | tr '\n' ' ')" = \
+      'unit-output tests/a.test.sh unit-error tests/a.test.sh ' ||
+      fail "a failed unit must print its whole output after its line: $(cat "$STAGES_DIR/units.out")"
+    assert_not_contains 'unit-output tests/[bc]|running it once more' "$STAGES_DIR/units.out"
+    test "$(starts tests/a.test.sh)" = 1 || fail "the fast mode must not run a unit again: $(cat "$UNITS_MARKS")"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].exit_code === 1 && r.stages[3].reran === false"
+    assert_json "$RESULT" "r.stages[3].units[0].status === 'fail' && r.stages[3].units[0].reran === false"
+    # The full mode runs it once more, and the second run decides.
+    units_gate --mode full
+    assert_code 1 "a unit that fails twice"
+    test "$(starts tests/a.test.sh)" = 2 || fail "the full mode must run a failed unit once more: $(cat "$UNITS_MARKS")"
+    assert_contains "$STAGES_DIR/units.out" 'ci-cd: unit tests/a.test.sh: failed; running it once more'
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === true && r.flakes.length === 0"
+    assert_json "$RESULT" "r.stages[3].units.map((u) => u.status + ':' + u.reran).join(' ') === 'fail:true pass:false pass:false'"
+    assert_file_exists "$(unit_dir tests/a.test.sh).first/junit.xml"
+  ) || exit 1
+  # A unit that fails once and then passes: the stage passes, and gate.json
+  # lists the flake. Its second run starts after the other units have ended,
+  # and no other unit runs beside it.
+  (
+    export UNITS_FLAKY=tests/b.test.sh
+    units_gate --mode full
+    assert_code 0 "a flaky unit"
+    assert_gate_schema "$RESULT"
+    assert_json "$RESULT" "JSON.stringify(r.flakes) === JSON.stringify([{ stage: 'unit', id: 'tests/b.test.sh::works' }])"
+    assert_json "$RESULT" "r.stages[3].status === 'pass' && r.stages[3].reran === true && r.stages[3].units[1].reran === true"
+    assert_contains "$STAGES_DIR/units.out" 'ci-cd: unit tests/b.test.sh: flaky test, failed and then passed: tests/b.test.sh::works'
+    tail -n 2 "$UNITS_MARKS" | cut -d' ' -f1-2 | tr '\n' ' ' >|"$STAGES_DIR/units-last"
+    test "$(cat "$STAGES_DIR/units-last")" = 'start tests/b.test.sh end tests/b.test.sh ' ||
+      fail "the rerun must run alone, after the other units: $(cat "$UNITS_MARKS")"
+    test "$(starts tests/b.test.sh)" = 2 || fail "the flaky unit must run twice: $(cat "$UNITS_MARKS")"
+  ) || exit 1
+  # A unit whose failed tests are all quarantined passes, and runs once.
+  (
+    export UNITS_QUARANTINED=tests/b.test.sh
+    units_gate --mode full
+    assert_code 0 "a unit that fails only a quarantined test"
+    assert_gate_schema "$RESULT"
+    assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests/b.test.sh::slow network', bug: 'BUG-12' }])"
+    assert_json "$RESULT" "r.stages[3].units[1].status === 'pass' && r.stages[3].units[1].reran === false"
+    test "$(starts tests/b.test.sh)" = 1 || fail "a quarantined unit must not run again: $(cat "$UNITS_MARKS")"
+  ) || exit 1
+
+  # The stage fails, and no unit starts, when list fails, prints no name or
+  # prints a name twice, or when whole_tree names a unit that list did not print.
+  units_list_fails() {
+    units_gate --mode full
+    assert_code 1 "$1"
+    assert_gate_schema "$RESULT"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && JSON.stringify(r.stages[3].units) === '[]'"
+    test ! -e "$UNITS_MARKS" || fail "no unit may start when $1: $(cat "$UNITS_MARKS")"
+    assert_contains "$STAGES_DIR/units.out" "$2"
+  }
+  for case in 'fail:ci-cd: the unit list failed (3): sh units/list.sh' \
+    'empty:ci-cd: the unit list printed no unit: sh units/list.sh' \
+    'twice:ci-cd: the unit list printed a unit twice: tests/a.test.sh'; do
+    (
+      export UNITS_LIST="${case%%:*}"
+      units_list_fails "list prints $UNITS_LIST" "${case#*:}"
+      # A failed list's output follows its line.
+      if [ "$UNITS_LIST" = fail ]; then assert_contains "$STAGES_DIR/units.out" 'list-failed'; fi
+    ) || exit 1
+  done
+  edit_config units 'c.stages.unit.units.whole_tree = ["tests/c.test.sh", "tests/d.test.sh"]'
+  units_list_fails "whole_tree names an unknown unit" \
+    'ci-cd: units.whole_tree names a unit that the unit list did not print: tests/d.test.sh'
+  git -C "$STAGES_DIR/units" checkout -q -- .ci-cd.json
+
+  # SIGTERM to a gate that runs two unit commands ends both, and the gate exits 143.
+  (
+    export UNITS_HANG=1
+    rm -f "$UNITS_MARKS"
+    "$ROOT/bin/ci" gate --mode full --working-directory "$STAGES_DIR/units" >|"$STAGES_DIR/units.out" 2>&1 &
+    units_pid=$!
+    tries=0
+    until [ "$(grep -c '^start ' "$UNITS_MARKS" 2>/dev/null)" = 2 ]; do
+      tries=$((tries + 1))
+      test "$tries" -lt 100 || fail "two units did not start: $(cat "$STAGES_DIR/units.out")"
+      sleep 0.1
+    done
+    kill -TERM "$units_pid"
+    set +e
+    wait "$units_pid"
+    units_code=$?
+    set -e
+    test "$units_code" -eq 143 || fail "an interrupted gate with units must exit 143, got $units_code: $(cat "$STAGES_DIR/units.out")"
+    if pgrep -f '^sleep 30[.]5151$' >/dev/null; then
+      fail "the interrupted gate left a unit running: $(pgrep -af '^sleep 30[.]5151$')"
+    fi
+    test "$(grep -c '^start ' "$UNITS_MARKS")" = 2 || fail "an interrupted gate must start no other unit: $(cat "$UNITS_MARKS")"
+  ) || exit 1
+
+  # A second gate of the same tree runs every unit again, and stores no entry
+  # for the stage with units; lint is stored and reused as before.
+  (
+    mkdir -p "$STAGES_DIR/units-cache"
+    printf '{ "releaseAge": "7 days" }\n' >"$STAGES_DIR/units-cache/policy.json"
+    printf '{ "release_age": { "file": "policy.json", "key": "releaseAge" }, "cache": { "location": "store", "keep_days": 30, "run_log": "runs" } }\n' \
+      >"$STAGES_DIR/units-cache/config.json"
+    CI_CD_DEPLOYMENT_CONFIG="$STAGES_DIR/units-cache/config.json"
+    export CI_CD_DEPLOYMENT_CONFIG
+    printf 'out/\n' >"$STAGES_DIR/units/.gitignore"
+    git_commit "$STAGES_DIR/units" ignore-reports
+    tree=$(git -C "$STAGES_DIR/units" rev-parse 'HEAD^{tree}')
+    for run in first second; do
+      covered 100 100
+      units_gate --mode full
+      assert_code 0 "the $run gate of a tree with units"
+      assert_gate_schema "$RESULT"
+      test "$(grep -c '^start ' "$UNITS_MARKS")" = 3 || fail "the $run gate must run every unit: $(cat "$UNITS_MARKS")"
+      assert_json "$RESULT" "r.cache.status === 'on' && r.stages[3].cache === 'ran' && r.stages[3].units.every((u) => u.cache === 'ran')"
+      test "$(node "$ROOT/tests/cache-entries.mjs" "$STAGES_DIR/units-cache/store/results" unit "$tree" count)" = 0 ||
+        fail "the $run gate must store no entry for a stage with units"
+      test "$(node "$ROOT/tests/cache-entries.mjs" "$STAGES_DIR/units-cache/store/results" lint "$tree" count)" = 1 ||
+        fail "the $run gate must store lint"
+    done
+    assert_json "$RESULT" "r.stages[1].cache === 'reused' && r.stages[4].cache === 'reused'"
   ) || exit 1
 ) || exit 1
 
