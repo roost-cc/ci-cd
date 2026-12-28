@@ -294,4 +294,27 @@ describe('formatTotals', () => {
   test('prints nothing for no row', () => {
     assert.deepEqual(formatTotals([]), []);
   });
+
+  test('prints one line for each row of more rows than a call takes arguments', () => {
+    const rows = totals(Array.from({ length: 150_000 }, (_, index) => record('app', `entry-${index}`)));
+    const lines = formatTotals(rows);
+    assert.equal(lines.length, 150_001);
+    assert.equal(new Set(lines.map((line) => line.length)).size, 1);
+  });
+
+  test('keeps each row on one line when a repo or an entry point holds a line break', () => {
+    const rows = totals([record('a\nb', 'hook\r\nx'), record('app', 'bl')]);
+    const lines = formatTotals(rows);
+    assert.equal(lines.length, 3);
+    assert.ok(lines.every((line) => !/[\n\r]/.test(line)));
+    assert.ok(
+      lines.some((line) => line.startsWith('a\\u000ab  hook\\u000d\\u000ax ')),
+      lines.join('\n'),
+    );
+    // The JSON rows keep the values as they are.
+    assert.deepEqual(
+      rows.map((row) => row.repo),
+      ['a\nb', 'app'],
+    );
+  });
 });
