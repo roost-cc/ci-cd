@@ -436,6 +436,24 @@ the same file. The run keeps each path that git tracks in the tree, once, and
 drops the others. A dependency under `node_modules` is covered by the
 lockfiles, which are common.
 
+**V8 coverage.** `units.inputs.v8_coverage` names a directory inside
+`CI_CD_UNIT_DIR` where Node writes its V8 coverage: the unit's command sets
+[`NODE_V8_COVERAGE`](https://nodejs.org/api/cli.html#node_v8_coveragedir) to
+it, and each process of the unit, a child process too, writes one JSON file
+there. The run makes the list of inputs itself: from each file it takes each
+`result[].url` that is a `file:` URL, the scripts that the process loaded, and
+then it keeps the paths that git tracks, as for an inputs file. A URL such as
+`node:fs` names no file. The run then removes the directory. A directory that
+is missing or empty, or a file in it that is not V8 coverage, gives no valid
+inputs. A command for one `node --test` file that writes both reports:
+
+```sh
+NODE_V8_COVERAGE="$CI_CD_UNIT_DIR/v8" node --test --experimental-test-coverage \
+  --test-reporter=junit --test-reporter-destination="$CI_CD_UNIT_DIR/junit.xml" \
+  --test-reporter=lcov --test-reporter-destination="$CI_CD_UNIT_DIR/coverage.lcov" \
+  "$CI_CD_UNIT"
+```
+
 **The key.** Each unit has an id: the SHA-256 of the JSON text of
 `{ "format": 2, "project", "stage", "unit", "mode", "target", "platform" }`,
 with `project` from `.ci-cd.json`. The common hash is the SHA-256 of the JSON
@@ -444,8 +462,8 @@ names of the discovered files, both in path order. A unit's key is the SHA-256
 of the JSON text of `{ "format": 2, "id", "common", "files" }`, where `files`
 holds each path of the unit's inputs with git's hash of its content in this
 tree, or `null` when the tree has no such file. A unit of `whole_tree`, and a
-unit whose command left no valid inputs file (none, or one that the schema
-refuses), has the key of the whole tree instead,
+unit whose command left no valid inputs (no inputs file, one that the schema
+refuses, or no valid V8 coverage), has the key of the whole tree instead,
 `{ "format": 2, "id", "tree" }`: it runs again after any commit. The run
 prints one line for a stage that has a unit with no valid inputs, with each
 such unit and why:
@@ -495,9 +513,6 @@ at the `setup` that runs before the first unit, the stage did not start: its
 `status` is `not_run` and its `units` is `null`. For each stage with units,
 the run starts `git ls-tree -r` at most once and `git ls-files` at most twice,
 whatever the number of units.
-
-With `units.inputs.v8_coverage`, this `ci-cd` reads no inputs: each unit is
-stored under the tree's key, and the line above names it.
 
 #### The run log
 
