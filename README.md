@@ -381,7 +381,8 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   key's tree: the run keeps the entry, and the line ends in
   `the stored pass is kept: the checkout changed during the run`. When the
   removal fails, the line ends in `the stored pass could not be removed`, and
-  `contradicted` does not list the stage.
+  `contradicted` does not list the stage. For a unit of a stage with units,
+  see step 4 of [Units in the cache](#units-in-the-cache).
 
 An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
 stage, the key's parts, the commit and host name of the run that stored it,
@@ -504,7 +505,19 @@ each list of inputs that a unit's runs produced, as the file
    unit's name. As for a stage, nothing is stored after a failed `setup`, and
    nothing when the checkout changed during the run; the run prints one line
    that says why.
-4. **Removal.** A run that stored an entry also removes each list that no run
+4. **A forced run** looks up no unit: it starts every unit's command and
+   stores each pass, as any run does. When a unit fails, after its second run
+   in the full mode, and the cache holds a pass under one of the unit's keys
+   for this tree, the run removes that pass, so the next run of the tree runs
+   the unit. It adds the unit to `gate.json` `contradicted` and prints one
+   line,
+   `ci-cd: unit <name> of stage <stage>: failed against a stored pass from <host> at <time>; the stored pass is removed`.
+   This line is where a unit whose inputs miss a file shows itself. Unlike a
+   stage, a unit that fails after `setup` failed in the same run contradicts
+   nothing: every unit may then fail for that reason alone. When the checkout
+   changed during the run, and when the removal fails, the run keeps the pass
+   and ends the line as it does for a stage.
+5. **Removal.** A run that stored an entry also removes each list that no run
    used for `cache.keep_days` days, and the directory of a unit that is then
    empty.
 
@@ -730,11 +743,12 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   when it is set, else `hook` when pre-commit started it (pre-commit sets
   `PRE_COMMIT`; any value, also an empty one, counts), else `command`. A
   `gate` or `check` with an empty `CI_CD_ENTRY_POINT` fails before any stage.
-- `contradicted` lists, in a forced run, each stored pass that a stage's
-  failure contradicted and that the run removed:
-  `{ "stage", "key", "environment", "finished" }`, with the entry's key and
-  the host name and time of the run that stored it. It is `[]` in any other
-  run.
+- `contradicted` lists, in a forced run, each stored pass that the failure of
+  a stage or of a unit contradicted and that the run removed:
+  `{ "stage", "unit", "key", "environment", "finished" }`, with the unit's
+  name (`null` for a stage), the entry's key and the host name and time of
+  the run that stored it. It is `[]` in any other run. The schema still
+  accepts an item without `unit`, which a `ci-cd` from before units writes.
 - Every property is always present, `null` when it does not apply. The schema
   still accepts a `gate.json` without the top-level `cache`, `entry_point` and
   `contradicted`
