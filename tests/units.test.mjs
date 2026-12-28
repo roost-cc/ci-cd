@@ -93,6 +93,22 @@ describe('unitFiles', () => {
     }
   });
 
+  test('a path that starts with a space keeps its class, also as the first path that git lists', (t) => {
+    // .ci-cd.json at the top, so the path that git lists first is ' first.md' or ' first.js'.
+    const files = { '.ci-cd.json': '{}\n', ' first.md': 'a\n', 'first.md': 'b\n', ' first.js': 'c\n', 'lib.js': 'd\n' };
+    const common = (changed, units) => {
+      const { dir, tree } = repo(t, { ...files, ...changed });
+      return unitFiles(dir, tree, units, ['.ci-cd.json']).common;
+    };
+    for (const units of [
+      { discovered: [], ignored: ['**/*.md'] },
+      { discovered: ['**/*.js'], ignored: [] },
+    ]) {
+      const name = units.ignored.length > 0 ? ' first.md' : ' first.js';
+      assert.equal(common({ [name]: 'changed\n' }, units), common({}, units), JSON.stringify(units));
+    }
+  });
+
   test('no pathspec matches no file', (t) => {
     const { files } = filesOf(t, FILES, { discovered: [], ignored: [] });
     assert.notEqual(
