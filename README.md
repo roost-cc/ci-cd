@@ -340,7 +340,9 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   quarantine list and the deployment config: when the checkout changed in
   between, the cache is off for the run. Before each stored stage starts and
   before each write, the run checks again that the checkout is clean and at
-  the key's tree; once it is not, the run stores nothing more.
+  the key's tree; once it is not, the run stores nothing more. In a stage with
+  units, it checks again before each unit's lookup, before each unit's list
+  and pass are written, and before each contradicted pass is removed.
 - **No config.** Without `CI_CD_DEPLOYMENT_CONFIG`, every stage runs, and the
   run prints one line that says that no cache is configured.
 - **A cache that fails** never changes the verdict. A read or a restore that

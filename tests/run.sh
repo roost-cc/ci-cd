@@ -4403,6 +4403,33 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     cached_gate 'the gate after a dirty run'
     assert_started 'the gate after a dirty run' 'tests/a.test.sh tests/c.test.sh '
 
+    # The checkout is checked again before each unit's pass is stored. a has no
+    # inputs, so its pass goes under the key of the tree and its store takes no
+    # lock. b's list waits for the cache's lock, which a holder keeps until every
+    # unit ended and the checkout changed: a is stored, b and c are not.
+    (
+      export UNITS_NO_INPUTS=tests/a.test.sh UNITS_SLEEP=1
+      (cd "$UNITS_REPO" && echo '# all' | tee -a tests/a.test.sh tests/b.test.sh tests/c.test.sh >/dev/null)
+      git_commit "$UNITS_REPO" 'a change to every unit'
+      rm -f "$UNITS_MARKS"
+      (
+        until grep -q '^start ' "$UNITS_MARKS" 2>/dev/null; do sleep 0.05; done
+        flock "$UNITS_STORE/lock" sh -c \
+          'until [ "$(grep -c "^end " "$1")" -eq 3 ]; do sleep 0.05; done; sleep 0.5; : >"$2/dirty.txt"' \
+          sh "$UNITS_MARKS" "$UNITS_REPO"
+      ) &
+      holder=$!
+      cached_gate 'a gate whose checkout changes while its units are stored'
+      wait "$holder"
+      assert_started 'a gate whose checkout changes while its units are stored' "$ALL"
+      assert_contains "$STAGES_DIR/units.out" 'ci-cd: stage unit: no more unit is stored: the checkout changed during the run'
+      rm "$UNITS_REPO/dirty.txt"
+      cached_gate 'the gate after the checkout changed while units were stored'
+      assert_started 'the gate after the checkout changed while units were stored' 'tests/b.test.sh tests/c.test.sh '
+    ) || exit 1
+    # a's pass is only under the key of the tree: a change to a stores it with its inputs again.
+    after_commit 'a change to a after a pass without inputs' 'echo "# again" >>tests/a.test.sh' 'tests/a.test.sh tests/c.test.sh '
+
     # A checkout that is not clean at the start uses no cache: every unit
     # runs, and none is stored.
     entries=$(ls "$UNITS_STORE/results" | wc -l)
