@@ -2276,7 +2276,8 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
   v2_gate full
   assert_code 1 "a unit stage without its coverage report"
   assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].exit_code === 0"
-  assert_contains "$STAGES_DIR/full.out" "Declared artifact is missing after successful action: reports/unit.lcov"
+  assert_contains "$STAGES_DIR/full.out" "ci-cd: stage unit: its commands passed, and a report is missing: reports/unit.lcov"
+  assert_not_contains 'running it once more' "$STAGES_DIR/full.out"
 
   # The coverage stage: changed lines at the threshold pass, one under it fails.
   v2_repo cov gate-v2-full
@@ -3997,6 +3998,19 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$RESULT" "JSON.stringify(r.quarantined) === JSON.stringify([{ stage: 'unit', id: 'tests/b.test.sh::slow network', bug: 'BUG-12' }])"
     assert_json "$RESULT" "r.stages[3].units[1].status === 'pass' && r.stages[3].units[1].reran === false"
     test "$(starts tests/b.test.sh)" = 1 || fail "a quarantined unit must not run again: $(cat "$UNITS_MARKS")"
+  ) || exit 1
+  # A unit whose command exits 0 and leaves a report missing fails, and the
+  # full mode does not run it again, as for a test stage.
+  (
+    export UNITS_NO_COVERAGE=tests/c.test.sh
+    units_gate --mode full
+    assert_code 1 "a unit that passes with a report missing"
+    assert_gate_schema "$RESULT"
+    assert_contains "$STAGES_DIR/units.out" 'ci-cd: unit tests/c.test.sh: its commands passed, and a report is missing: coverage.lcov'
+    assert_not_contains 'running it once more' "$STAGES_DIR/units.out"
+    test "$(starts tests/c.test.sh)" = 1 || fail "a unit with a report missing must not run again: $(cat "$UNITS_MARKS")"
+    assert_json "$RESULT" "r.stages[3].status === 'fail' && r.stages[3].reran === false && r.stages[3].exit_code === 0"
+    assert_json "$RESULT" "r.stages[3].units.map((u) => u.status + ':' + u.reran).join(' ') === 'pass:false pass:false fail:false'"
   ) || exit 1
 
   # The stage fails, and no unit starts, when list fails, prints no name or

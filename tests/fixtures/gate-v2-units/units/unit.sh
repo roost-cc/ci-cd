@@ -9,6 +9,7 @@
 #                      $UNITS_FLAKY_MARKER is missing, and makes it
 #   UNITS_QUARANTINED  the unit it names fails only "slow network"
 #   UNITS_HANG         set: each unit sleeps 30.5151 s after its start line
+#   UNITS_NO_COVERAGE  the unit it names passes and writes no coverage.lcov
 set -eu
 marks=${UNITS_MARKS:-/dev/null}
 printf 'start %s %s\n' "$CI_CD_UNIT" "$CI_CD_UNIT_DIR" >>"$marks"
@@ -38,6 +39,8 @@ testcase() {
   testcase 'slow network' "$slow"
   printf '</testsuite>\n'
 } >"$CI_CD_UNIT_DIR/junit.xml"
-printf 'SF:%s\nend_of_record\n' "$CI_CD_UNIT" >"$CI_CD_UNIT_DIR/coverage.lcov"
+if [ "$CI_CD_UNIT" != "${UNITS_NO_COVERAGE:-}" ]; then
+  printf 'SF:%s\nend_of_record\n' "$CI_CD_UNIT" >"$CI_CD_UNIT_DIR/coverage.lcov"
+fi
 printf 'end %s\n' "$CI_CD_UNIT" >>"$marks"
 [ "$works" = pass ] && [ "$slow" = pass ]

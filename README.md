@@ -750,13 +750,15 @@ How a stage with units runs:
    only `ci-cd: unit <name>: pass (<seconds> s)`. For a unit that fails, it
    prints the line with `fail` and then the unit's whole output, stdout and
    stderr in the order they came, never mixed with another unit's output.
-4. The quarantine rule and the flake rule of a test stage (see
-   [Retry and quarantine](#retry-and-quarantine)) apply to each unit, on the
-   unit's own JUnit report. Test IDs are taken as for the stage. A unit that
-   fails only on quarantined tests passes.
-5. In the full mode, each unit that failed runs once more, after the other
-   units have ended and with no other unit beside it. The second run decides.
-   The first run's directory stays beside it, as
+4. The rules of a test stage (see
+   [Retry and quarantine](#retry-and-quarantine)) decide each unit, on the
+   unit's own reports: the quarantine rule, the retry rule and the flake rule.
+   Test IDs are taken as for the stage. A unit that fails only on quarantined
+   tests passes. A unit whose command exits 0 but leaves a report missing
+   fails, and gets no rerun.
+5. In the full mode, each unit that the retry rule runs again runs once more,
+   after the other units have ended and with no other unit beside it. The
+   second run decides. The first run's directory stays beside it, as
    `<stage>/units/<hash>.first/`. The fast mode never runs a unit again.
 6. The stage passes when every unit passed. Its `exit_code` is the exit code
    of the first unit, in the list's order, that failed, else 0; it is `null`
