@@ -12,9 +12,10 @@
 #   UNITS_FLAKY        the unit it names fails "works" while the file
 #                      $UNITS_FLAKY_MARKER is missing, and makes it
 #   UNITS_QUARANTINED  the unit it names fails only "slow network"
-#   UNITS_HANG         set: each unit sleeps 30.5151 s after its start line
-#   UNITS_HANG_TRAP    set: each unit starts a shell that ignores SIGTERM and
-#                      sleeps 30.6161 s, and waits for it
+#   UNITS_HANG         set: each unit starts a sleep of 30.5151 s after its
+#                      start line, appends `pid <the sleep's PID>`, and waits
+#   UNITS_HANG_TRAP    set: the same with a sleep of 30.6161 s that ignores
+#                      SIGTERM and SIGINT
 #   UNITS_NO_COVERAGE  the unit it names passes and writes no coverage.lcov
 #   UNITS_NO_INPUTS    the unit it names writes no inputs file
 #   UNITS_BAD_INPUTS   the unit it names writes an inputs file without files
@@ -38,8 +39,16 @@ if [ "$CI_CD_UNIT" = "${UNITS_FIRST_TAKEN:-}" ]; then mkdir -p "$CI_CD_UNIT_DIR.
 if [ "$CI_CD_UNIT" = "${UNITS_LEFTOVER_STORE:-}" ]; then
   mkdir -p "$CI_CD_UNIT_DIR.store/sub" && : >"$CI_CD_UNIT_DIR.store/sub/f" && chmod 555 "$CI_CD_UNIT_DIR.store/sub"
 fi
-if [ -n "${UNITS_HANG:-}" ]; then sleep 30.5151; fi
-if [ -n "${UNITS_HANG_TRAP:-}" ]; then sh -c "trap '' TERM; sleep 30.6161"; fi
+if [ -n "${UNITS_HANG:-}" ]; then
+  sleep 30.5151 &
+  printf 'pid %s\n' "$!" >>"$marks"
+  wait "$!"
+fi
+if [ -n "${UNITS_HANG_TRAP:-}" ]; then
+  sh -c "trap '' TERM INT; exec sleep 30.6161" &
+  printf 'pid %s\n' "$!" >>"$marks"
+  wait "$!"
+fi
 sleep "${UNITS_SLEEP:-0.3}"
 echo "unit-output $CI_CD_UNIT"
 echo "unit-error $CI_CD_UNIT" >&2
