@@ -4741,6 +4741,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     export CI_CD_DEPLOYMENT_CONFIG
     NODE_REPO="$STAGES_DIR/node"
     v2_repo node gate-v2-units-node
+    # b's child process loads lib/child.js also from a path with a space and
+    # characters that a file: URL encodes.
+    cp -R "$ROOT/tests/fixtures/gate-v2-units-node" "$STAGES_DIR/node two words%20#"
+    (cd "$STAGES_DIR/node two words%20#" && node --test tests/b.test.js >"$STAGES_DIR/node-space.out" 2>&1) ||
+      fail "tests/b.test.js must load lib/child.js from a path with a space: $(cat "$STAGES_DIR/node-space.out")"
     mkdir -p "$NODE_REPO/node_modules/dep"
     printf '{ "name": "dep", "main": "index.js" }\n' >"$NODE_REPO/node_modules/dep/package.json"
     printf 'module.exports = "dep";\n' >"$NODE_REPO/node_modules/dep/index.js"
