@@ -6,10 +6,10 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { jobRecord, recordPath, writeJsonAtomic } from '../../lib/queue/records.mjs';
 import { removeExpiredArtifacts } from '../../lib/queue/retention.mjs';
+import { DAY_MS } from '../../lib/time.mjs';
 import { jobId } from './helpers.mjs';
 
 const EXAMPLE = JSON.parse(await readFile(new URL('./fixtures/config.json', import.meta.url), 'utf8'));
-const DAY_MS = 86_400_000;
 const NOW = Date.parse('2026-12-09T12:00:00Z');
 
 let dir;

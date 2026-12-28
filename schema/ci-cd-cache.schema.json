@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ci-cd-cache.schema.json",
+  "title": "ci-cd-cache/v1: the entry.json of one stored pass in the result cache. bin/ci gate and bin/ci check write it, and read it before they reuse the pass.",
+  "description": "an entry holds schema, key, tree, stage, mode, target, platform, commit, environment, finished, result, flakes, quarantined and reports",
+  "type": "object",
+  "required": [
+    "schema",
+    "key",
+    "tree",
+    "stage",
+    "mode",
+    "target",
+    "platform",
+    "commit",
+    "environment",
+    "finished",
+    "result",
+    "flakes",
+    "quarantined",
+    "reports"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "ci-cd-cache/v1" },
+    "key": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/cache-key" },
+    "tree": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" },
+    "stage": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage-name" },
+    "mode": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/properties/mode" },
+    "target": {
+      "title": "The run's target; null when it had none.",
+      "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+    },
+    "platform": {
+      "title": "The run's platform; null when it had none.",
+      "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
+    },
+    "commit": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha" },
+    "environment": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/from/properties/environment" },
+    "finished": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/time" },
+    "result": {
+      "description": "result holds seconds, exit_code and reran",
+      "type": "object",
+      "required": ["seconds", "exit_code", "reran"],
+      "additionalProperties": false,
+      "properties": {
+        "seconds": { "title": "How long the stage ran.", "type": "number", "minimum": 0 },
+        "exit_code": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/exit_code" },
+        "reran": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/reran" }
+      }
+    },
+    "flakes": {
+      "title": "The stage's flakes, as gate.json lists them.",
+      "type": "array",
+      "items": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/flake" }
+    },
+    "quarantined": {
+      "title": "The stage's quarantined tests that failed, as gate.json lists them.",
+      "type": "array",
+      "items": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/quarantined" }
+    },
+    "reports": {
+      "title": "Each report file in the entry's reports/ directory, with the SHA-256 of its content. A file that is missing or differs makes the entry unusable.",
+      "type": "array",
+      "items": {
+        "description": "a report holds its collected file name and the SHA-256 of its content",
+        "type": "object",
+        "required": ["name", "sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "title": "A file name with no directory.", "type": "string", "pattern": "^(?!\\.\\.?$)[^/]+$" },
+          "sha256": { "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/sha256" }
+        }
+      }
+    }
+  }
+}

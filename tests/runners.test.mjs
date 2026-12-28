@@ -4,22 +4,14 @@
 // gives it; no git variable points at a real repo. tests/run.test.mjs stops
 // tests/run.sh on a signal, and a nested `node --test` in it runs its files.
 import { spawn, spawnSync } from 'node:child_process';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+
+import { tempDir } from './temp-dir.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SCRIPTS = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts;
@@ -27,13 +19,6 @@ const LOCAL_VARS = spawnSync('git', ['rev-parse', '--local-env-vars'], { encodin
   .stdout.split('\n')
   .filter(Boolean);
 const CALLER_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR'];
-
-/** A temp dir removed after the test. */
-function tempDir(t, prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 for (const tier of ['test:unit', 'test:e2e']) {
   test(`tier scripts ignore the caller's git dir: ${tier}`, (t) => {

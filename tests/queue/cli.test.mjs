@@ -8,6 +8,7 @@ import { after, before, test } from 'node:test';
 
 import { startQueue } from '../../lib/queue/cli.mjs';
 import { jobRecord, recordPath, writeJsonAtomic } from '../../lib/queue/records.mjs';
+import { DAY_MS } from '../../lib/time.mjs';
 import { createFakeProvider } from './fake-provider.mjs';
 import { createRemotes, jobId, withoutAuditStarts } from './helpers.mjs';
 
@@ -162,7 +163,7 @@ test('bin/ci queue serve refuses a config without artifacts_retention_days or it
 
 test('a poll removes the artifacts of a record past its retention period and keeps the record', async () => {
   const id = jobId(90);
-  const finished = new Date(Date.now() - (EXAMPLE.artifacts_retention_days.pass + 1) * 86_400_000);
+  const finished = new Date(Date.now() - (EXAMPLE.artifacts_retention_days.pass + 1) * DAY_MS);
   const record = jobRecord({ job: id, kind: 'test-only', verdict: 'pass', started: finished, finished, repos: [] });
   await writeJsonAtomic(recordPath(remotes.config.records_dir, id), record);
   await mkdir(join(remotes.config.artifacts_dir, id), { recursive: true });

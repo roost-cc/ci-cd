@@ -31,13 +31,24 @@
             "reason": null,
             "seconds": 41.2,
             "exit_code": 0,
-            "reran": false
+            "reran": false,
+            "cache": "ran",
+            "saved_seconds": null,
+            "from": null
           }
         ],
         "flakes": [],
         "quarantined": [],
         "coverage": null,
-        "vulns": null
+        "vulns": null,
+        "cache": {
+          "status": "on",
+          "reason": null,
+          "tree": "4444444444444444444444444444444444444444",
+          "environment": "queue-vm"
+        },
+        "entry_point": "command",
+        "contradicted": []
       }
     }
   ],
