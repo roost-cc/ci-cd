@@ -328,10 +328,13 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   for `cache.keep_days` days, and each unfinished write older than one day.
   A run that reuses an entry marks it as used.
 - **A forced run.** `gate --force` or `check --force`, or `CI_CD_FORCE=1` in
-  the environment of any entry point (a git hook, a CI job), reads no entry:
-  `setup` and every stored stage run. The run stores each pass, as any run
-  does. `CI_CD_FORCE` with a value other than `1` (unset or empty is no
-  force) is an error. When a stored stage fails in a forced run and the cache
+  the environment of any entry point (a git hook, a CI job), reads no entry.
+  It runs in the full mode, also with `--mode fast` or on a push that would
+  choose the fast mode: every stage that `.ci-cd.json` does not skip runs,
+  `setup` first and also when its lockfiles did not change, and a failure
+  stops no later stage. The run stores each pass, as any run
+  does. `CI_CD_FORCE` with a value other than `1`, also an empty value, is an
+  error; unset is no force. When a stored stage fails in a forced run and the cache
   holds a pass for its key, the stored pass was wrong: its key left out an
   input, or a test is flaky. The run then removes the entry, so the next run
   of the tree runs the stage, adds the stage to `gate.json` `contradicted`,
@@ -692,7 +695,9 @@ that colours its output only for a terminal then prints no colour.
 `gate --force` and `check --force` read no stored pass: every stage runs,
 and the run stores each pass again. `CI_CD_FORCE=1` in the environment does
 the same for an entry point that passes no option, such as a git hook; any
-other value of `CI_CD_FORCE`, except empty, is an error. A stage that fails
+other value of `CI_CD_FORCE`, also an empty value, is an error. `check`
+takes its options before or after `<commit>`: `check --force <commit>` and
+`check <commit> --force` are the same. A stage that fails
 against a stored pass is named, and its entry is removed; see
 [The result cache](#the-result-cache).
 

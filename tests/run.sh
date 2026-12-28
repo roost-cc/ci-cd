@@ -21,6 +21,10 @@ unset CI_CD_ENTRY_POINT CI_CD_FORCE
 # The operator's shell may name a real deployment config. The suite's gates use
 # none, and the cases that need one write their own.
 unset CI_CD_DEPLOYMENT_CONFIG
+# A gate that runs this suite as a stage exports its --target and --platform as
+# CI_TARGET and CI_PLATFORM, and bin/ci reads them as its defaults. The
+# fixtures declare their own targets and platforms, and the cases pass them.
+unset CI_TARGET CI_PLATFORM
 
 TMP_ROOT=${TMPDIR:-/tmp}/ci-cd-tests.$$
 ARTIFACTS_DIR="$TMP_ROOT/artifacts"
@@ -3306,9 +3310,15 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     test "$(started "$STAGES_DIR/forced.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
       fail "CI_CD_FORCE=1 must run setup and every stored stage: $(cat "$STAGES_DIR/forced.out")"
     unset CI_CD_FORCE
-    env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" check HEAD --force --working-directory "$STAGES_DIR/forced" \
-      >|"$STAGES_DIR/forced-check.out" 2>&1 || fail "the forced check must pass: $(cat "$STAGES_DIR/forced-check.out")"
-    assert_forced "$STAGES_DIR/forced/.git/ci-cd/gate/$HEAD/gate.json"
+    # check takes --force before or after the commit.
+    for order in '--force HEAD' 'HEAD --force'; do
+      # shellcheck disable=SC2086 # the two words of $order are two arguments
+      env TMPDIR="$STAGES_DIR/tmp" "$ROOT/bin/ci" check $order --working-directory "$STAGES_DIR/forced" \
+        >|"$STAGES_DIR/forced-check.out" 2>&1 || fail "the check $order must pass: $(cat "$STAGES_DIR/forced-check.out")"
+      assert_forced "$STAGES_DIR/forced/.git/ci-cd/gate/$HEAD/gate.json"
+      test "$(started "$STAGES_DIR/forced-check.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+        fail "check $order must run setup and every stored stage: $(cat "$STAGES_DIR/forced-check.out")"
+    done
 
     # A forced run stores the pass of a stage that had no entry.
     entries unit "$FORCED_TREE" drop >/dev/null
@@ -3387,15 +3397,63 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       rm -f "$LINT_MARKER"
     fi
 
-    # CI_CD_FORCE takes only 1.
+    # CI_CD_FORCE takes only 1: any other value, also an empty one, is an error.
     for command in gate check; do
-      set -- "$command"
-      test "$command" = check && set -- check HEAD
-      if env CI_CD_FORCE=yes "$ROOT/bin/ci" "$@" --working-directory "$STAGES_DIR/forced" >|"$STAGES_DIR/forced-bad.out" 2>&1; then
-        fail "$command with CI_CD_FORCE=yes must fail"
-      fi
-      assert_contains "$STAGES_DIR/forced-bad.out" "CI_CD_FORCE must be 1, or unset or empty; got 'yes'."
+      for value in yes ''; do
+        set -- "$command"
+        test "$command" = check && set -- check HEAD
+        if env CI_CD_FORCE="$value" "$ROOT/bin/ci" "$@" --working-directory "$STAGES_DIR/forced" >|"$STAGES_DIR/forced-bad.out" 2>&1; then
+          fail "$command with CI_CD_FORCE='$value' must fail"
+        fi
+        assert_contains "$STAGES_DIR/forced-bad.out" "CI_CD_FORCE must be 1 or unset; got '$value'."
+      done
     done
+
+    # A forced run runs the full mode, whichever way the mode is chosen: by
+    # --mode fast, or by a push of a queue repo. setup runs although its
+    # lockfiles did not change, and lint's failure stops no later stage.
+    edit_config forced 'c.promotion = "queue"'
+    printf 'lock\n' >"$STAGES_DIR/forced/deps.lock"
+    git_commit "$STAGES_DIR/forced" queue
+    # origin/main holds the lockfile as it is: the push changes no lockfile.
+    FORCED_ORIGIN=$(git -C "$STAGES_DIR/forced" rev-parse refs/remotes/origin/main)
+    git -C "$STAGES_DIR/forced" update-ref refs/remotes/origin/main HEAD
+    touch "$LINT_MARKER"
+    (
+      export PRE_COMMIT_REMOTE_BRANCH=refs/heads/main PRE_COMMIT_TO_REF="$(git -C "$STAGES_DIR/forced" rev-parse HEAD)"
+      v2_gate forced
+      assert_code 1 "a queue push whose lint fails"
+      test "$(started "$STAGES_DIR/forced.out")" = 'lint ' || fail "a queue push runs the fast mode: $(cat "$STAGES_DIR/forced.out")"
+      for force in '--mode fast --force' 'CI_CD_FORCE=1'; do
+        if test "$force" = 'CI_CD_FORCE=1'; then
+          export CI_CD_FORCE=1
+          v2_gate forced
+          unset CI_CD_FORCE
+        else
+          v2_gate forced --mode fast --force
+        fi
+        assert_code 1 "a forced gate ($force) whose lint fails"
+        assert_gate_schema "$RESULT"
+        assert_json "$RESULT" "r.mode === 'full'"
+        test "$(started "$STAGES_DIR/forced.out")" = 'setup lint typecheck unit integration coverage vulns ' ||
+          fail "a forced gate ($force) must run every stage in the full mode: $(cat "$STAGES_DIR/forced.out")"
+      done
+    ) || exit 1
+    rm -f "$LINT_MARKER"
+    git -C "$STAGES_DIR/forced" update-ref refs/remotes/origin/main "$FORCED_ORIGIN"
+    git -C "$STAGES_DIR/forced" reset -q --hard HEAD^
+
+    # A forced run with no stored stage to run still runs setup, and its failure fails the gate.
+    edit_config forced 'for (const name of ["lint", "typecheck", "unit", "integration", "e2e", "coverage"]) c.stages[name] = { skip: "the case runs setup alone" }'
+    git_commit "$STAGES_DIR/forced" setup-alone
+    touch "$SETUP_MARKER"
+    v2_gate forced
+    assert_code 0 "a gate with setup alone, which waits for a stored stage that never runs"
+    v2_gate forced --force
+    assert_code 1 "a forced gate whose setup, the only stage besides vulns, fails"
+    assert_stages "$RESULT" 'setup:fail lint:skip typecheck:skip unit:skip integration:skip e2e:skip coverage:skip vulns:pass'
+    rm -f "$SETUP_MARKER"
+    git -C "$STAGES_DIR/forced" reset -q --hard HEAD^
 
     # The run log: with a deployment config, each gate and check appends one
     # record to <run_log>/<project name>.jsonl, for a pass and for a fail.
