@@ -320,9 +320,10 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   reused or stored in that run.
 - **`setup`** is never stored. It runs directly before the first stored stage
   that must run, or before the first unit that must run (see
-  [Units in the cache](#units-in-the-cache)). In a forced run, and in a run that does not use the cache,
-  every stored stage must run, so `setup` always runs. When every stored stage is
-  reused or skipped, `setup` does not run: its status is `skip`, with the reason
+  [Units in the cache](#units-in-the-cache)). In a forced run, and in a run
+  that does not use the cache, every stored stage must run, so `setup` always
+  runs. When every stored stage is reused or skipped, `setup` does not run: its
+  status is `skip`, with the reason
   `no stored stage had to run: each one was reused or skipped`. The fast
   mode's own rule (no lockfile changed) is asked first.
 - **`coverage` and `vulns`** are never stored. Each one runs in every full-mode
@@ -450,7 +451,8 @@ and then removes it, only when it stores the unit's pass (step 3 "Store"
 below). In every other case the directory stays in the unit's directory in the
 run's reports: with no cache, for a unit that failed or that is in
 `whole_tree`, for the first run of a unit that ran again (`<hash>.first`),
-after a failed `setup`, and when the checkout changed during the run. A command for one `node --test` file that writes both reports:
+after a failed `setup`, and when the checkout changed during the run. A
+command for one `node --test` file that writes both reports:
 
 ```sh
 NODE_V8_COVERAGE="$CI_CD_UNIT_DIR/v8" node --test --experimental-test-coverage \
@@ -935,9 +937,10 @@ How a stage with units runs:
    after the other units have ended and with no other unit beside it. The
    second run decides. The first run's directory stays beside it, as
    `<stage>/units/<hash>.first/`. The fast mode never runs a unit again.
-6. The stage passes when every unit passed or was reused. Its `exit_code` is the exit code
-   of the first unit, in the list's order, that failed, else 0; it is `null`
-   when the stage failed before a unit ran, and when every unit was reused.
+6. The stage passes when every unit passed or was reused. Its `exit_code` is
+   the exit code of the first unit, in the list's order, that failed, else 0;
+   it is `null` when the stage failed before a unit ran, and when every unit
+   was reused.
 
 The `coverage` stage reads the coverage report of each unit of this run,
 restored or new. Its
