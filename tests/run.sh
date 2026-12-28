@@ -3042,11 +3042,25 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     git -C "$STAGES_DIR/cached" status --porcelain --untracked-files=all >|"$STAGES_DIR/cached.status"
     test ! -s "$STAGES_DIR/cached.status" || fail "a reused stage must change no file of the checkout"
 
-    # entry_point: CI_CD_ENTRY_POINT, else hook when pre-commit started the run.
-    env CI_CD_ENTRY_POINT=bl PRE_COMMIT=1 "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/cached" >/dev/null 2>&1
-    assert_json "$RESULT" "r.entry_point === 'bl'"
-    env PRE_COMMIT=1 "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/cached" >/dev/null 2>&1
-    assert_json "$RESULT" "r.entry_point === 'hook'"
+    # entry_point: CI_CD_ENTRY_POINT when it is set, else hook when pre-commit
+    # started the run (PRE_COMMIT is set, to any value), else command; gate.json
+    # and the run log's record say the same.
+    for case in 'bl:CI_CD_ENTRY_POINT=bl PRE_COMMIT=1' 'hook:PRE_COMMIT=1' 'hook:PRE_COMMIT=' 'command:'; do
+      want=${case%%:*}
+      # shellcheck disable=SC2086 # each word of the case is one variable
+      env ${case#*:} "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/cached" >/dev/null 2>&1 ||
+        fail "the gate with ${case#*:} must pass"
+      assert_json "$RESULT" "r.entry_point === '$want'"
+      tail -n 1 "$CACHE_DIR/runs/gate-v2-full.jsonl" >|"$STAGES_DIR/last-record.json"
+      assert_json "$STAGES_DIR/last-record.json" "r.entry_point === '$want'"
+    done
+    # An empty CI_CD_ENTRY_POINT names no entry point: the command refuses it.
+    if env CI_CD_ENTRY_POINT= PRE_COMMIT=1 "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/cached" \
+      >|"$STAGES_DIR/empty-entry-point.out" 2>&1; then
+      fail "a gate with an empty CI_CD_ENTRY_POINT must fail"
+    fi
+    assert_contains "$STAGES_DIR/empty-entry-point.out" \
+      'CI_CD_ENTRY_POINT must name an entry point or be unset; got an empty value.'
 
     # Another clone of the repo with the same tree reuses the stored passes.
     git clone -q "$STAGES_DIR/cached" "$STAGES_DIR/cached-clone"
@@ -3155,6 +3169,78 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       rm -f "$STAGES_DIR/cached/untracked.txt"
       git -C "$STAGES_DIR/cached" checkout -q -- .
     done
+
+    # The run samples the checkout before it reads .ci-cd.json. A checkout that
+    # changes while the run reads its inputs stores nothing: the stage commands
+    # that the run read are not those of the tree it would store them under.
+    # The deployment config is a FIFO, so the run waits for it after it read
+    # .ci-cd.json; the shell code $1 changes the checkout while it waits.
+    paused_gate() {
+      rm -f "$CACHE_DIR/paused.json"
+      mkfifo "$CACHE_DIR/paused.json"
+      env CI_CD_DEPLOYMENT_CONFIG="$CACHE_DIR/paused.json" "$ROOT/bin/ci" gate --working-directory "$STAGES_DIR/racing" \
+        >|"$STAGES_DIR/racing.out" 2>&1 &
+      paused_pid=$!
+      node -e '
+        const fs = require("node:fs");
+        const { execSync } = require("node:child_process");
+        const [fifo, config, change] = process.argv.slice(1);
+        setTimeout(() => {
+          console.error("the gate did not read its deployment config");
+          process.exit(1);
+        }, 60_000).unref();
+        fs.promises.open(fifo, "w").then(async (handle) => {
+          execSync(change, { stdio: "inherit", shell: "/bin/sh" });
+          await handle.write(fs.readFileSync(config));
+          await handle.close();
+        });
+      ' "$CACHE_DIR/paused.json" "$CACHE_DIR/config.json" "$1" || fail "the paused gate must read its deployment config"
+      set +e
+      wait "$paused_pid"
+      V2_CODE=$?
+      set -e
+      repo=racing
+    }
+    v2_repo racing gate-v2-full
+    # vulns would read the FIFO a second time.
+    edit_config racing 'c.stages.lint.commands = ["exit 1"]; c.stages.vulns = { skip: "the case reads the deployment config once" }'
+    printf 'reports/\nout/\n' >"$STAGES_DIR/racing/.gitignore"
+    git_commit "$STAGES_DIR/racing" lint-fails
+    FAILING=$(git -C "$STAGES_DIR/racing" rev-parse HEAD)
+    FAILING_LINT_TREE=$(git -C "$STAGES_DIR/racing" rev-parse 'HEAD^{tree}')
+    edit_config racing 'c.stages.lint.commands = ["echo stage-ran-lint"]'
+    git_commit "$STAGES_DIR/racing" lint-passes
+    PASSING=$(git -C "$STAGES_DIR/racing" rev-parse HEAD)
+    # HEAD moves to the commit whose lint fails while the run reads its inputs.
+    covered 100 100
+    paused_gate "git -C '$STAGES_DIR/racing' checkout -q $FAILING"
+    assert_code 0 "a gate whose HEAD moved while it read its inputs"
+    assert_contains "$STAGES_DIR/racing.out" \
+      'ci-cd: cache: off: the checkout changed while the run read its config; every stage runs and none is stored'
+    test "$(entries lint "$FAILING_LINT_TREE")" -eq 0 || fail "a run whose HEAD moved must store no lint pass"
+    v2_gate racing
+    assert_code 1 "the next gate of the commit whose lint fails"
+    # An uncommitted .ci-cd.json whose lint passes, restored while the run reads its inputs.
+    cp "$STAGES_DIR/racing/.ci-cd.json" "$STAGES_DIR/racing-failing.json"
+    git -C "$STAGES_DIR/racing" show "$PASSING:.ci-cd.json" >|"$STAGES_DIR/racing/.ci-cd.json"
+    paused_gate "cp '$STAGES_DIR/racing-failing.json' '$STAGES_DIR/racing/.ci-cd.json'"
+    assert_code 0 "a gate whose uncommitted config was restored while it read its inputs"
+    assert_contains "$STAGES_DIR/racing.out" \
+      'ci-cd: cache: off: the checkout has an uncommitted change or an untracked file; every stage runs and none is stored'
+    test "$(entries lint "$FAILING_LINT_TREE")" -eq 0 || fail "a run that read an uncommitted config must store no lint pass"
+    v2_gate racing
+    assert_code 1 "the next gate of the clean checkout whose lint fails"
+    # setup changes a tracked file, and lint puts it back: lint started on a
+    # changed checkout, so its pass is not stored.
+    git -C "$STAGES_DIR/racing" checkout -q "$PASSING"
+    edit_config racing 'c.stages.setup.commands = ["echo setup >>app/README.md"];
+      c.stages.lint.commands = ["git checkout -q -- app/README.md"]'
+    git_commit "$STAGES_DIR/racing" setup-changes-the-checkout
+    SETUP_CHANGES_TREE=$(git -C "$STAGES_DIR/racing" rev-parse 'HEAD^{tree}')
+    v2_gate racing
+    assert_code 0 "a gate whose setup changes the checkout"
+    assert_contains "$STAGES_DIR/racing.out" 'ci-cd: stage lint: not stored: the checkout changed during the run'
+    test "$(entries lint "$SETUP_CHANGES_TREE")" -eq 0 || fail "a lint that started after setup changed the checkout must not be stored"
 
     # Without a deployment config, every stage runs as before, with one line that says so.
     (
@@ -3434,15 +3520,24 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_code 0 "a forced gate with the unit entry missing"
     test "$(entries unit "$FORCED_TREE")" -eq 1 || fail "a forced run must store the unit stage that had no entry"
 
-    # A stage that fails in a run whose setup failed contradicts nothing: it ran
-    # on a checkout that setup did not prepare. Its entry stays.
+    # A stage that fails in a forced run whose setup failed contradicts its
+    # stored pass too: the entry is removed, so the next plain gate runs setup
+    # and the stage again, and fails while the stage still fails.
     touch "$LINT_MARKER" "$SETUP_MARKER"
     v2_gate forced --force --mode full
     assert_code 1 "a forced gate whose setup and lint fail"
-    assert_json "$RESULT" "JSON.stringify(r.contradicted) === '[]'"
-    assert_not_contains 'against a stored pass' "$STAGES_DIR/forced.out"
-    test "$(entries lint "$FORCED_TREE")" -eq 1 || fail "a lint that fails after a failed setup must keep its entry"
+    assert_json "$RESULT" "r.contradicted.map((c) => c.stage).join(' ') === 'lint'"
+    test "$(entries lint "$FORCED_TREE")" -eq 0 || fail "a lint that fails after a failed setup must lose its entry"
     rm -f "$SETUP_MARKER"
+    v2_gate forced
+    assert_code 1 "the plain gate after the forced run, with lint still failing"
+    test "$(started "$STAGES_DIR/forced.out")" = 'setup lint coverage vulns ' ||
+      fail "the plain gate must run setup and the failed lint again: $(cat "$STAGES_DIR/forced.out")"
+    # The next case needs a stored lint pass: a gate whose lint passes stores it.
+    rm -f "$LINT_MARKER"
+    v2_gate forced
+    assert_code 0 "the gate that stores lint again"
+    touch "$LINT_MARKER"
 
     # A stage that fails against a stored pass: one line names it with the
     # entry's host and time, gate.json lists it, and the entry is removed.
@@ -3608,6 +3703,27 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       test "$(log_lines)" -eq 4 || fail "a gate without a deployment config must append nothing"
     ) || exit 1
 
+    # A gate that cannot publish its gate.json appends no record: the run log
+    # holds only the runs that published one. lint makes the place of the gate's
+    # reports read-only, so the move into place fails. root ignores the mode.
+    if test "$(id -u)" -ne 0; then
+      UNPUBLISHED="$STAGES_DIR/unpublished"
+      mkdir -p "$UNPUBLISHED"
+      edit_config forced "c.stages.lint.commands.push('chmod 555 $UNPUBLISHED')"
+      git_commit "$STAGES_DIR/forced" unpublished
+      before=$(log_lines)
+      (
+        CI_ARTIFACTS_DIR="$UNPUBLISHED"
+        export CI_ARTIFACTS_DIR
+        v2_gate forced
+        test "$V2_CODE" -ne 0 || fail "a gate that cannot publish its gate.json must fail"
+        test ! -e "$UNPUBLISHED/gate/gate.json" || fail "the gate.json must not be published"
+      ) || exit 1
+      chmod 755 "$UNPUBLISHED"
+      test "$(log_lines)" -eq "$before" || fail "a gate that publishes no gate.json must append no record"
+      git -C "$STAGES_DIR/forced" reset -q --hard HEAD^
+    fi
+
     # A run log that cannot be written: the verdict does not change, one
     # warning names the path and the error, and cache.status is failed. root
     # ignores `chmod a-w`.
@@ -3688,6 +3804,12 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_json "$STAGES_DIR/stats.out" "r.length === 0"
     stats --since 2026-02-30
     test "$STATS_CODE" -ne 0 || fail "ci stats must refuse a date that does not exist"
+    # stats reads no checkout and no .ci-cd.json, so it refuses their options.
+    for option in --config --target --platform --working-directory; do
+      stats "$option" "$STAGES_DIR/forced"
+      test "$STATS_CODE" -ne 0 || fail "ci stats must refuse $option"
+      assert_contains "$STAGES_DIR/stats.err" "Unknown option: $option"
+    done
     assert_contains "$STAGES_DIR/stats.err" "--since must be a date YYYY-MM-DD; got '2026-02-30'."
     # With no run log, no row and exit 0.
     cache_config no-runs.json store no-runs

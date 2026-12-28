@@ -329,9 +329,12 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   `git status --porcelain` shows nothing at its start: no change to a tracked
   file, and no untracked file that git does not ignore. So a stage's reports
   must be in a path that git ignores. Otherwise every stage runs, nothing is
-  stored, and the run prints one line that says why. Before each write, the
-  run checks again that the checkout is clean and at the key's tree; if not,
-  it stores nothing for that stage.
+  stored, and the run prints one line that says why. The run looks at the
+  checkout before it reads `.ci-cd.json`, and again after it read the
+  quarantine list and the deployment config: when the checkout changed in
+  between, the cache is off for the run. Before each stored stage starts and
+  before each write, the run checks again that the checkout is clean and at
+  the key's tree; once it is not, the run stores nothing more.
 - **No config.** Without `CI_CD_DEPLOYMENT_CONFIG`, every stage runs, and the
   run prints one line that says that no cache is configured.
 - **A cache that fails** never changes the verdict. A read or a restore that
@@ -367,7 +370,8 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   of the tree runs the stage, adds the stage to `gate.json` `contradicted`,
   and prints one line,
   `ci-cd: stage <name>: failed against a stored pass from <host> at <time>; the stored pass is removed`.
-  A stage that fails after `setup` failed in the same run contradicts nothing.
+  A stage that fails after `setup` failed in the same run contradicts its
+  stored pass too, so the next run runs `setup` and the stage again.
   When the checkout changed during the run, the failure is not one of the
   key's tree: the run keeps the entry, and the line ends in
   `the stored pass is kept: the checkout changed during the run`. When the
@@ -391,16 +395,21 @@ that another checkout can use it.
 
 With a deployment config, each version 2 `gate` and `check` appends one record
 to the run log, the file `<cache.run_log>/<project name>.jsonl`. The project
-name is `project.name` of `.ci-cd.json`; a character other than a letter, a
-digit, `.`, `_` or `-` becomes `-` in the file name. The file is JSON Lines:
-one JSON object on each line. The run appends its record after the stages,
-for a pass and for a fail, and before it writes `gate.json`. A long record
+name is `project.name` of `.ci-cd.json`, made into a file name in three
+steps: each run of characters other than a letter, a digit, `.`, `_` or `-`
+becomes one `-`; each `-` at the start or the end is dropped; and a name with
+nothing left becomes `project`. So `a//b` gives `a-b.jsonl`, `-a-` gives
+`a.jsonl` and `/` gives `project.jsonl`. The record's `repo` keeps the
+project name as it is. The file is JSON Lines:
+one JSON object on each line. The run appends its record after it published
+`gate.json`, for a pass and for a fail. A long record
 takes several writes, so an append holds a `flock(2)` lock on the file
 `<cache.run_log>/<project name>.jsonl.lock`: no other run's append comes
 between the writes of one record.
 
 - Without `CI_CD_DEPLOYMENT_CONFIG`, a run appends nothing.
-- An interrupted run appends nothing, as it writes no `gate.json`.
+- An interrupted run appends nothing, and neither does a run that cannot
+  publish its `gate.json`.
 - A run with the cache `off` (a checkout that is not clean) appends its record
   too.
 - An append that fails never changes the verdict. It is a failure of the
@@ -581,7 +590,8 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   is `off`. `environment` is this machine's host name.
 - `entry_point` says what started the run: the value of `CI_CD_ENTRY_POINT`
   when it is set, else `hook` when pre-commit started it (pre-commit sets
-  `PRE_COMMIT`), else `command`.
+  `PRE_COMMIT`; any value, also an empty one, counts), else `command`. A
+  `gate` or `check` with an empty `CI_CD_ENTRY_POINT` fails before any stage.
 - `contradicted` lists, in a forced run, each stored pass that a stage's
   failure contradicted and that the run removed:
   `{ "stage", "key", "environment", "finished" }`, with the entry's key and
@@ -738,7 +748,8 @@ against a stored pass is named, and its entry is removed; see
 
 `stats [--since <YYYY-MM-DD>] [--json]` reads the run log of the deployment
 config (see [The run log](#the-run-log)) and prints one row for each repo and
-entry point:
+entry point. It reads no checkout, so it takes no `--config`, `--target`,
+`--platform` or `--working-directory`:
 
 ```text
 repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved
@@ -758,7 +769,10 @@ that day, in UTC, as `finished` is. `--json` prints the rows as a JSON array
 of `{ "repo", "entry_point", "runs", "stages_ran", "seconds_ran",
 "stages_reused", "seconds_saved" }`. A line that is not JSON, not a record
 by its schema, or a record whose `finished` is no real time (such as month 19
-or February 31) is skipped, and one line on stderr says how many. With no run
+or February 31) is skipped, and one line on stderr says how many. In the
+text table, a control character in a repo or an entry point, such as a line
+break, prints as a `\u` escape, so each row stays one line; `--json` keeps the
+value as it is. With no run
 log, `stats` prints no row (`[]` with `--json`) and exits 0. If the run log or
 one of its files cannot be read, `stats` fails with one line that names the
 path and the error. Without
