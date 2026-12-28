@@ -102,4 +102,20 @@ describe('the inputs from V8 coverage', () => {
     );
     assert.match((await at({ 'a.json': '{}' })).problem, /^its V8 coverage file a\.json is not valid: /);
   });
+
+  test('a result that is not a list gives the problem; an empty list gives no file', async (t) => {
+    const at = async (text) => {
+      const dir = tempDir(t, 'ci-cd-v8-result-');
+      writeFileSync(join(dir, 'coverage.json'), text);
+      return readV8Inputs(dir);
+    };
+    for (const text of ['{"result":""}', '{"result":"file:///a.js"}', '{"result":{}}', '{"result":null}', '{}']) {
+      assert.match((await at(text)).problem, /^its V8 coverage file coverage\.json is not valid: /, text);
+    }
+    assert.deepEqual(await at('{"result":""}'), {
+      problem: 'its V8 coverage file coverage.json is not valid: its result is not a list',
+    });
+    assert.deepEqual(await at('{"result":[]}'), { files: [] });
+    assert.deepEqual(await at('{"result":[{"url":"file:///a.js"},{"url":"node:fs"}]}'), { files: ['/a.js'] });
+  });
 });

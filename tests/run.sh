@@ -4679,6 +4679,16 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     node_gate 'a command that writes its V8 coverage elsewhere' 'true' 'tests/a.test.js:ran tests/b.test.js:ran'
     assert_contains "$STAGES_DIR/node.out" \
       "ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (it wrote no V8 coverage), tests/b.test.js (it wrote no V8 coverage): each one is stored under the tree's key, and runs again after any commit"
+
+    # A V8 coverage file whose result is a string, not a list, gives no valid
+    # inputs either: each unit runs again after a change to an ignored file.
+    edit_config node 'c.stages.unit.units.command = c.stages.unit.units.command.replace("/elsewhere", "/v8") +
+      " && printf %s \x27{\"result\":\"\"}\x27 >\"$CI_CD_UNIT_DIR/v8/z.json\""'
+    node_gate 'a command that writes a V8 result that is not a list' 'true' 'tests/a.test.js:ran tests/b.test.js:ran'
+    assert_contains "$STAGES_DIR/node.out" \
+      'ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (its V8 coverage file z.json is not valid: its result is not a list)'
+    node_gate 'an ignored change after a V8 result that is not a list' "printf '# more\n' >>README.md" \
+      'tests/a.test.js:ran tests/b.test.js:ran'
   ) || exit 1
 ) || exit 1
 
