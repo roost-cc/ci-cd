@@ -3391,11 +3391,13 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_reused "$RESULT" "$STAGES_DIR/handoff-first.json" "$HANDOFF_HEAD" "$STORED_LIST"
     git -C "$STAGES_DIR/handoff" reset -q --hard "$HANDOFF_HEAD"
 
-    # A report of an entry that is missing or differs: the stage runs, as with
-    # no entry, coverage passes with the reports of that run, and the stage's
-    # store repairs the entry, so the next gate reuses it.
+    # A report of an entry that is missing or differs, or that entry.json does
+    # not list: the stage runs, as with no entry, coverage passes with the
+    # reports of that run, and the stage's store repairs the entry, so the next
+    # gate reuses it.
     for damage in 'rm "$UNIT_ENTRY/reports/coverage.lcov"' 'printf "not lcov\\n" >"$UNIT_ENTRY/reports/coverage.lcov"' \
-      'rm "$UNIT_ENTRY/reports/junit.xml"' 'rm -r "$UNIT_ENTRY/reports"'; do
+      'rm "$UNIT_ENTRY/reports/junit.xml"' 'rm -r "$UNIT_ENTRY/reports"' \
+      'entries unit "$HANDOFF_TREE" edit "entry.reports.pop()"' 'entries unit "$HANDOFF_TREE" edit "entry.reports = []"'; do
       UNIT_ENTRY=$(entry_dir unit "$HANDOFF_TREE")
       eval "$damage"
       covered 90 80
