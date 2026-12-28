@@ -303,8 +303,8 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses_units inputs-none 'c.stages.unit.units.inputs = {}' 'stages.unit.units.inputs: must NOT have fewer than 1 properties'
   refuses_units junit-list 'c.stages.unit.reports.junit = ["junit.xml"]' 'stages.unit.reports.junit: must be string'
   refuses_units coverage-list 'c.stages.unit.reports.coverage = ["coverage.lcov"]' 'stages.unit.reports.coverage: must be string'
-  # A unit's report and inputs paths stay inside CI_CD_UNIT_DIR: no absolute path and no .. segment.
-  inside='must be a relative path inside CI_CD_UNIT_DIR, with no .. segment'
+  # A unit's report and inputs paths stay inside CI_CD_UNIT_DIR: no absolute path, and no . or .. segment.
+  inside='must be a relative path inside CI_CD_UNIT_DIR, with no . or .. segment'
   refuses_units junit-up 'c.stages.unit.reports.junit = "../junit.xml"' "stages.unit.reports.junit: $inside"
   refuses_units junit-absolute 'c.stages.unit.reports.junit = "/tmp/junit.xml"' "stages.unit.reports.junit: $inside"
   refuses_units coverage-up 'c.stages.unit.reports.coverage = "out/../../coverage.lcov"' "stages.unit.reports.coverage: $inside"
@@ -312,6 +312,22 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses_units inputs-file-up 'c.stages.unit.units.inputs.file = ".."' "stages.unit.units.inputs.file: $inside"
   refuses_units inputs-v8-absolute 'c.stages.unit.units.inputs = { v8_coverage: "/tmp/v8" }' \
     "stages.unit.units.inputs.v8_coverage: $inside"
+  # The run removes the V8 coverage directory after it has read it, so that
+  # directory is never CI_CD_UNIT_DIR itself, a report, or a directory above one.
+  n=0
+  for v8 in . ./ a/. ./v8; do
+    n=$((n + 1))
+    refuses_units "inputs-v8-dot-$n" "c.stages.unit.units.inputs = { v8_coverage: \"$v8\" }" \
+      "stages.unit.units.inputs.v8_coverage: $inside"
+  done
+  holds='because the run removes the directory after it has read it'
+  refuses_units inputs-v8-junit 'c.stages.unit.units.inputs = { v8_coverage: "junit.xml" }' \
+    "stages.unit.units.inputs.v8_coverage: must not be or hold reports.junit, $holds"
+  refuses_units inputs-v8-coverage 'c.stages.unit.units.inputs = { v8_coverage: "coverage.lcov/" }' \
+    "stages.unit.units.inputs.v8_coverage: must not be or hold reports.coverage, $holds"
+  refuses_units inputs-v8-above-junit \
+    'c.stages.unit.reports.junit = "out//junit.xml"; c.stages.unit.units.inputs = { v8_coverage: "out" }' \
+    "stages.unit.units.inputs.v8_coverage: must not be or hold reports.junit, $holds"
   # A pathspec of discovered or ignored stays inside the directory of .ci-cd.json:
   # no pathspec magic, no absolute path and no .. segment.
   pathspec='must be a glob inside the directory of .ci-cd.json, with no leading : or /, and no .. segment'

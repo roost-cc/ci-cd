@@ -844,10 +844,13 @@ are each one path:
 - `concurrency` is how many units run at the same time, a whole number above 0.
 - `reports` names the unit's JUnit report and coverage report, as paths inside
   `CI_CD_UNIT_DIR`. `ci validate` refuses an absolute path and a path with a
-  `..` segment, here and in `inputs`.
+  `.` or `..` segment, here and in `inputs`.
 - `inputs` says where the unit's command leaves the files that the unit read,
   inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
   `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).
+  The run removes that directory after it has read it, so `ci validate`
+  refuses a `v8_coverage` that is one of the two reports or a directory that
+  holds one.
 - `discovered` and `ignored` are lists of git pathspecs, taken from the
   directory of `.ci-cd.json`. Each may be empty. `discovered` names the files
   that a unit's inputs can name; `ignored` names the files that no unit reads.

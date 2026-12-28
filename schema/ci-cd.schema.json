@@ -290,11 +290,11 @@
       }
     },
     "unit-path": {
-      "title": "A path inside a unit's directory, CI_CD_UNIT_DIR: relative, with no .. segment.",
-      "description": "must be a relative path inside CI_CD_UNIT_DIR, with no .. segment",
+      "title": "A path inside a unit's directory, CI_CD_UNIT_DIR: relative, with no . or .. segment, so that it never names the directory itself.",
+      "description": "must be a relative path inside CI_CD_UNIT_DIR, with no . or .. segment",
       "type": "string",
       "minLength": 1,
-      "not": { "type": "string", "pattern": "^/|(^|/)\\.\\.(/|$)" }
+      "not": { "type": "string", "pattern": "^/|(^|/)\\.\\.?(/|$)" }
     },
     "unit-pathspec": {
       "title": "A git pathspec (with --glob-pathspecs) of files inside the directory of .ci-cd.json: no pathspec magic (a leading :), no leading /, and no .. segment.",
@@ -331,7 +331,10 @@
           "additionalProperties": false,
           "properties": {
             "file": { "$ref": "#/$defs/unit-path" },
-            "v8_coverage": { "$ref": "#/$defs/unit-path" }
+            "v8_coverage": {
+              "title": "A directory that the run removes after it has read it, so it is not a report of the unit and holds none: bin/ci validate checks that, which a schema cannot.",
+              "$ref": "#/$defs/unit-path"
+            }
           }
         },
         "discovered": {
