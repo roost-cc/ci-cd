@@ -173,8 +173,8 @@
           "enum": ["pass", "fail"]
         },
         "cache": {
-          "title": "reused: the unit did not run, and its stored pass counts. ran: the unit ran.",
-          "enum": ["reused", "ran"]
+          "title": "reused: the unit did not run, and its stored pass counts. ran: the unit's command ran. null: the unit did not start, because the stage ended first.",
+          "anyOf": [{ "enum": ["reused", "ran"] }, { "type": "null" }]
         },
         "seconds": {
           "title": "How long the unit's command ran, both runs together when it ran twice; 0 for a unit that did not run.",

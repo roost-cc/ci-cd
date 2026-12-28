@@ -607,8 +607,9 @@ A record has the schema
 - `stages` lists the stages of the mode, in order, each with the `name`,
   `status`, `cache`, `seconds` and `saved_seconds` of `gate.json`.
 - `units_ran` and `units_reused` of a stage with units are how many of its
-  `units` in `gate.json` have `cache: "ran"` and `cache: "reused"`. Both are
-  `null` for a stage without units. A record that a `ci-cd` from before units
+  `units` in `gate.json` have `cache: "ran"` and `cache: "reused"`. A unit
+  that did not start has `cache: null` and counts in neither. Both are `null`
+  for a stage without units. A record that a `ci-cd` from before units
   wrote has neither field, and its schema still accepts it.
 
 `bin/ci stats` totals the run log; see [Commands](#commands).
@@ -949,8 +950,10 @@ stops the one command of any other stage.
 
 In `gate.json`, a stage with units has `units`: one item for each unit that
 `list` named, in the list's order, with `name`, `status` (`pass` or `fail`),
-`cache` (`ran` or `reused`), `seconds` (both runs together, for a unit that
-ran twice), `saved_seconds` (`null` for a unit that ran) and `reran`. The list
+`cache` (`ran` or `reused`, or `null` for a unit that did not start because
+the stage ended first, for example after an error), `seconds` (both runs
+together, for a unit that ran twice), `saved_seconds` (`null` for a unit that
+ran) and `reran`. The list
 is empty when the stage failed before it had the names. Every other stage has
 `units: null`. The schema does not require `units`, so a `gate.json` from an
 older `ci-cd` stays valid. The run log counts each stage's units that ran and

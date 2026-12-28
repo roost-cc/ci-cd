@@ -4481,6 +4481,37 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     test "$setup_end" -lt "$unit_start" ||
       fail "setup must end before the unit stage starts: $(cat "$STAGES_DIR/units.out")"
     assert_json "$RESULT" "r.stages[0].seconds >= 2 && r.stages[3].seconds < r.stages[0].seconds"
+
+    # A unit stage that ends before every unit started: one unit at a time, a
+    # makes the units directory read-only, so b's directory cannot be made and
+    # c never starts. Only a ran: b and c have cache null, and the run log and
+    # ci stats count 1 unit ran. root ignores `chmod a-w`.
+    if test "$(id -u)" -ne 0; then
+      edit_config units 'c.stages.unit.units.concurrency = 1'
+      git_commit "$UNITS_REPO" 'one unit at a time'
+      "$ROOT/bin/ci" stats --json >|"$STAGES_DIR/units-stats-before.json"
+      export UNITS_LOCK=tests/a.test.sh
+      covered 100 100
+      units_gate --mode full
+      unset UNITS_LOCK
+      chmod u+w "$(dirname "$(unit_dir tests/a.test.sh)")"
+      assert_code 1 'a gate whose unit stage ends before b and c start'
+      assert_gate_schema "$RESULT"
+      test "$(grep -c '^start ' "$UNITS_MARKS")" = 1 && test "$(starts tests/a.test.sh)" = 1 ||
+        fail "only a must start: $(cat "$UNITS_MARKS")"
+      assert_json "$RESULT" "r.stages[3].status === 'fail' && JSON.stringify(r.stages[3].units.map((u) => u.cache)) === '[\"ran\",null,null]'"
+      assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT"
+      "$ROOT/bin/ci" stats --json >|"$STAGES_DIR/units-stats.json"
+      node -e '
+        const fs = require("node:fs");
+        const [before, after] = process.argv.slice(1).map((file) => JSON.parse(fs.readFileSync(file, "utf8"))[0]);
+        if (after.units_ran !== before.units_ran + 1 || after.units_reused !== before.units_reused) {
+          console.error(JSON.stringify(before), JSON.stringify(after));
+          process.exit(1);
+        }
+      ' "$STAGES_DIR/units-stats-before.json" "$STAGES_DIR/units-stats.json" ||
+        fail "ci stats must count only the unit that started"
+    fi
   ) || exit 1
 
   # With units.inputs.v8_coverage, a unit's inputs are the scripts that its

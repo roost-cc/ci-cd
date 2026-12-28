@@ -18,9 +18,13 @@
 #   UNITS_BAD_INPUTS   the unit it names writes an inputs file without files
 #   UNITS_DIRTY        the unit it names writes the untracked file dirty.txt
 #                      into the checkout
+#   UNITS_LOCK         the unit it names makes the directory above
+#                      $CI_CD_UNIT_DIR read-only, so no later unit's directory
+#                      can be made
 set -eu
 marks=${UNITS_MARKS:-/dev/null}
 printf 'start %s %s\n' "$CI_CD_UNIT" "$CI_CD_UNIT_DIR" >>"$marks"
+if [ "$CI_CD_UNIT" = "${UNITS_LOCK:-}" ]; then chmod a-w "$CI_CD_UNIT_DIR/.."; fi
 if [ -n "${UNITS_HANG:-}" ]; then sleep 30.5151; fi
 sleep "${UNITS_SLEEP:-0.3}"
 echo "unit-output $CI_CD_UNIT"
