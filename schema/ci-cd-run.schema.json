@@ -58,11 +58,11 @@
             "$ref": "https://example.invalid/ci-cd-gate.schema.json#/$defs/stage/properties/saved_seconds"
           },
           "units_ran": {
-            "title": "A test stage with units: how many of its units ran (cache ran in gate.json). null for a stage without units.",
+            "title": "A test stage with units: how many of its units ran (cache ran in gate.json), 0 when the stage did not start. null for a stage without units.",
             "$ref": "#/$defs/unit-count"
           },
           "units_reused": {
-            "title": "A test stage with units: how many of its units were reused (cache reused in gate.json). null for a stage without units.",
+            "title": "A test stage with units: how many of its units were reused (cache reused in gate.json), 0 when the stage did not start. null for a stage without units.",
             "$ref": "#/$defs/unit-count"
           }
         }

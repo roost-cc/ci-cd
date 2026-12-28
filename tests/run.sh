@@ -2198,8 +2198,10 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       "$3" "${4:-runs}" >|"$1/$2"
   }
   # The last record of the run log $1 has the values of gate.json $3, of the
-  # project $2, and its schema accepts it. A stage with units counts the units
-  # that ran and that were reused; a stage without units has null for both.
+  # project $2, and its schema accepts it. $4 names the stages that the config
+  # declares with units, with a space between two names. Each of them counts
+  # the units that ran and that were reused, 0 when it did not start; a stage
+  # without units has null for both.
   assert_last_record() {
     node --input-type=module -e '
       import { readFileSync } from "node:fs";
@@ -2207,20 +2209,23 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       const record = JSON.parse(readFileSync(process.argv[2], "utf8").trimEnd().split("\n").at(-1));
       const gate = JSON.parse(readFileSync(process.argv[4], "utf8"));
       const errors = await validateRunRecord(record);
-      const count = (units, cache) => (units ? units.filter((unit) => unit.cache === cache).length : null);
+      const withUnits = (process.argv[5] ?? "").split(" ").filter(Boolean);
+      const count = (name, units, cache) =>
+        withUnits.includes(name) ? (units ?? []).filter((unit) => unit.cache === cache).length : null;
       const want = {
         schema: "ci-cd-run/v1", finished: gate.finished, repo: process.argv[3], entry_point: gate.entry_point,
         mode: gate.mode, commit: gate.commit, tree: gate.cache.tree, environment: gate.cache.environment,
         verdict: gate.verdict, cache: { status: gate.cache.status, reason: gate.cache.reason },
         stages: gate.stages.map(({ name, status, cache, seconds, saved_seconds, units }) => ({
-          name, status, cache, seconds, saved_seconds, units_ran: count(units, "ran"), units_reused: count(units, "reused"),
+          name, status, cache, seconds, saved_seconds,
+          units_ran: count(name, units, "ran"), units_reused: count(name, units, "reused"),
         })),
       };
       if (errors.length > 0 || JSON.stringify(record) !== JSON.stringify(want)) {
         console.error([...errors, JSON.stringify(record), JSON.stringify(want)].join("\n"));
         process.exit(1);
       }
-    ' "$ROOT/lib/schemas.mjs" "$1" "$2" "$3" || fail "the last record of $1 must have the values of $3"
+    ' "$ROOT/lib/schemas.mjs" "$1" "$2" "$3" "${4:-}" || fail "the last record of $1 must have the values of $3"
   }
   # Applies the JS statements $2 to the repo $1's .ci-cd.json, as `c`.
   edit_config() {
@@ -4291,7 +4296,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     # second ran coverage and vulns, and reused lint, unit and integration. It
     # counts the 3 units that the first gate ran and the 3 that the second reused.
     UNITS_RUN_LOG="$STAGES_DIR/units-cache/runs/gate-v2-units.jsonl"
-    assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT"
+    assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT" unit
     "$ROOT/bin/ci" stats --json >|"$STAGES_DIR/units-stats.json"
     assert_json "$STAGES_DIR/units-stats.json" "r.length === 1 && r[0].runs === 2 && r[0].stages_ran === 8 && r[0].stages_reused === 3 &&
       r[0].units_ran === 3 && r[0].units_reused === 3"
@@ -4315,7 +4320,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     # Its record counts 1 unit ran and 2 reused. ci stats adds the seconds
     # that b and c saved, though the stage's cache is ran, and does not count
     # the stage as reused.
-    assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT"
+    assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT" unit
     "$ROOT/bin/ci" stats --json >|"$STAGES_DIR/units-stats.json"
     node -e '
       const fs = require("node:fs");
@@ -4454,11 +4459,24 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_stages "$RESULT" 'setup:fail lint:skip typecheck:skip unit:not_run'
     assert_json "$RESULT" "r.stages[3].cache === null && r.stages[3].seconds === null && r.stages[3].units === null"
     test ! -e "$UNITS_MARKS" || fail "a fast gate whose setup fails must start no unit: $(cat "$UNITS_MARKS")"
+    # Its run record counts 0 units ran and 0 reused for the unit stage, which
+    # the config declares with units.
+    assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT" unit
     # A setup that passes, in a config that no earlier gate saw.
     edit_config units 'c.stages.setup.commands = ["echo stage-ran-setup", "true"]'
     git_commit "$UNITS_REPO" 'the setup again'
     cached_gate 'the gate after the setup is fixed'
     assert_started 'the gate after the setup is fixed' "$ALL"
+    # A fast gate that stops at a failed lint does not start the unit stage
+    # either, and its record counts 0 and 0 for it too.
+    edit_config units 'c.stages.lint = { commands: ["false"] }'
+    git_commit "$UNITS_REPO" 'a lint that fails'
+    units_gate --mode fast
+    assert_code 1 'a fast gate whose lint fails'
+    assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT" unit
+    assert_json "$RESULT" "r.stages[1].status === 'fail' && r.stages[3].status === 'not_run' && r.stages[3].units === null"
+    git -C "$UNITS_REPO" checkout -q HEAD~1 -- .ci-cd.json
+    git_commit "$UNITS_REPO" 'the lint again'
 
     # No unit is stored when the checkout changed during the run.
     (
@@ -4656,7 +4674,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_started 'a gate that reuses a and stops before the rerun of b' 'tests/b.test.sh tests/c.test.sh '
       assert_json "$RESULT" "r.stages[3].units[0].cache === 'reused' && r.stages[3].units[0].saved_seconds > 0 &&
         r.stages[3].saved_seconds === r.stages[3].units[0].saved_seconds"
-      assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT"
+      assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT" unit
     ) || exit 1
 
     # The setup that waits for the first unit runs before the unit stage
@@ -4692,7 +4710,7 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
         fail "only a must start: $(cat "$UNITS_MARKS")"
       assert_json "$RESULT" "r.stages[3].status === 'fail' && JSON.stringify(r.stages[3].units.map((u) => u.cache)) === '[\"ran\",null,null]'"
       assert_json "$RESULT" "r.stages[3].exit_code === null"
-      assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT"
+      assert_last_record "$UNITS_RUN_LOG" gate-v2-units "$RESULT" unit
       "$ROOT/bin/ci" stats --json >|"$STAGES_DIR/units-stats.json"
       node -e '
         const fs = require("node:fs");

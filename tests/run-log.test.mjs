@@ -150,7 +150,7 @@ describe('runRecord', () => {
   });
 
   test('counts the units that ran and that were reused of a stage with units', async () => {
-    const made = runRecord(unitsResult(), 'app');
+    const made = runRecord(unitsResult(), 'app', ['unit']);
     assert.deepEqual(made.stages, [
       {
         name: 'setup',
@@ -175,9 +175,22 @@ describe('runRecord', () => {
   });
 
   test('of a stage that failed before it had its list of units, counts 0 and 0', () => {
-    const made = runRecord(gateResult({ stages: [stage('unit', { status: 'fail', units: [] })] }), 'app');
+    const made = runRecord(gateResult({ stages: [stage('unit', { status: 'fail', units: [] })] }), 'app', ['unit']);
     assert.equal(made.stages[0].units_ran, 0);
     assert.equal(made.stages[0].units_reused, 0);
+  });
+
+  test('of a stage with units that did not start, counts 0 and 0; a stage without units has null', async () => {
+    const stages = [stage('unit', { status: 'not_run', units: null }), stage('integration', { status: 'not_run' })];
+    const made = runRecord(gateResult({ stages }), 'app', ['unit']);
+    assert.deepEqual(
+      made.stages.map((each) => [each.name, each.units_ran, each.units_reused]),
+      [
+        ['unit', 0, 0],
+        ['integration', null, null],
+      ],
+    );
+    assert.deepEqual(await validateRunRecord(made), []);
   });
 
   test('its schema accepts a record from before units, and refuses a count that is no whole number', async () => {
@@ -380,7 +393,7 @@ describe('totals', () => {
   });
 
   test('adds up the units, and the seconds saved of a stage with units whose cache is ran', () => {
-    const withUnits = runRecord(unitsResult(), 'app');
+    const withUnits = runRecord(unitsResult(), 'app', ['unit']);
     const [row] = totals([withUnits, withUnits]);
     assert.deepEqual(row, {
       repo: 'app',
@@ -396,7 +409,7 @@ describe('totals', () => {
   });
 
   test('counts a record from before units as 0 units ran and 0 reused', () => {
-    const made = runRecord(unitsResult(), 'app');
+    const made = runRecord(unitsResult(), 'app', ['unit']);
     const [row] = totals([fromBeforeUnits(made), made]);
     assert.equal(row.units_ran, 1);
     assert.equal(row.units_reused, 2);
@@ -417,7 +430,7 @@ describe('totals', () => {
 
 describe('formatTotals', () => {
   test('prints a header and one aligned line for each row', () => {
-    const rows = totals([record('app', 'hook'), runRecord(unitsResult(), 'bl')]);
+    const rows = totals([record('app', 'hook'), runRecord(unitsResult(), 'bl', ['unit'])]);
     assert.deepEqual(formatTotals(rows), [
       'repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved  units ran  units reused',
       'app   hook            1           2          6.5              1           30.2          0             0',

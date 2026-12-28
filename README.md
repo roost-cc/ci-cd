@@ -615,11 +615,12 @@ A record has the schema
   top-level `cache` of `gate.json`: `tree` is `null` when the cache is `off`.
 - `stages` lists the stages of the mode, in order, each with the `name`,
   `status`, `cache`, `seconds` and `saved_seconds` of `gate.json`.
-- `units_ran` and `units_reused` of a stage with units are how many of its
-  `units` in `gate.json` have `cache: "ran"` and `cache: "reused"`. A unit
-  that did not start has `cache: null` and counts in neither. Both are `null`
-  for a stage without units. A record that a `ci-cd` from before units
-  wrote has neither field, and its schema still accepts it.
+- `units_ran` and `units_reused` of a stage that `.ci-cd.json` declares with
+  units are how many of its `units` in `gate.json` have `cache: "ran"` and
+  `cache: "reused"`. A unit that did not start has `cache: null` and counts
+  in neither; a stage that did not start, whose `units` is `null`, counts 0
+  and 0. Both are `null` for a stage without units. A record that a `ci-cd`
+  from before units wrote has neither field, and its schema still accepts it.
 
 `bin/ci stats` totals the run log; see [Commands](#commands).
 
