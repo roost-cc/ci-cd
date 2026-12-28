@@ -577,8 +577,24 @@ A record has the schema
   "verdict": "pass",
   "cache": { "status": "on", "reason": null },
   "stages": [
-    { "name": "setup", "status": "skip", "cache": null, "seconds": null, "saved_seconds": null },
-    { "name": "unit", "status": "pass", "cache": "reused", "seconds": null, "saved_seconds": 41.2 }
+    {
+      "name": "setup",
+      "status": "pass",
+      "cache": null,
+      "seconds": 3.1,
+      "saved_seconds": null,
+      "units_ran": null,
+      "units_reused": null
+    },
+    {
+      "name": "unit",
+      "status": "pass",
+      "cache": "ran",
+      "seconds": 2.4,
+      "saved_seconds": 41.2,
+      "units_ran": 1,
+      "units_reused": 23
+    }
   ]
 }
 ```
@@ -590,6 +606,10 @@ A record has the schema
   top-level `cache` of `gate.json`: `tree` is `null` when the cache is `off`.
 - `stages` lists the stages of the mode, in order, each with the `name`,
   `status`, `cache`, `seconds` and `saved_seconds` of `gate.json`.
+- `units_ran` and `units_reused` of a stage with units are how many of its
+  `units` in `gate.json` have `cache: "ran"` and `cache: "reused"`. Both are
+  `null` for a stage without units. A record that a `ci-cd` from before units
+  wrote has neither field, and its schema still accepts it.
 
 `bin/ci stats` totals the run log; see [Commands](#commands).
 
@@ -933,7 +953,8 @@ In `gate.json`, a stage with units has `units`: one item for each unit that
 ran twice), `saved_seconds` (`null` for a unit that ran) and `reran`. The list
 is empty when the stage failed before it had the names. Every other stage has
 `units: null`. The schema does not require `units`, so a `gate.json` from an
-older `ci-cd` stays valid.
+older `ci-cd` stays valid. The run log counts each stage's units that ran and
+that were reused; see [The run log](#the-run-log).
 
 ## Commands
 
@@ -1012,23 +1033,28 @@ entry point. It reads no checkout, so it takes no `--config`, `--target`,
 `--platform` or `--working-directory`:
 
 ```text
-repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved
-app   bl              2           9        412.6              4          351.0
-app   hook            1           2         21.4              4          351.0
+repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved  units ran  units reused
+app   bl              2           9        412.6              4          351.0          3            45
+app   hook            1           2         21.4              4          351.0          0             0
 ```
 
 - `runs`: the records.
 - `stages ran` and `seconds ran`: the stages that ran (a stage with
   `seconds`), of every kind, and the sum of their seconds.
-- `stages reused` and `seconds saved`: the stages with `cache: "reused"`,
-  and the sum of their `saved_seconds`.
+- `stages reused`: the stages with `cache: "reused"`. A stage with units
+  counts only when every unit was reused.
+- `seconds saved`: the sum of the stages' `saved_seconds`. For a stage with
+  units, that is the sum over its reused units, so it counts also when some
+  of its units ran and its `cache` is `ran`.
+- `units ran` and `units reused`: the sums of the records' `units_ran` and
+  `units_reused`. A record without the fields counts 0 for both.
 
 The rows are sorted by repo, then by entry point; the seconds are rounded to
 tenths. `--since` counts only the runs that finished on or after the start of
 that day, in UTC, as `finished` is. `--json` prints the rows as a JSON array
 of `{ "repo", "entry_point", "runs", "stages_ran", "seconds_ran",
-"stages_reused", "seconds_saved" }`. A line that is not JSON, not a record
-by its schema, or a record whose `finished` is no real time (such as month 19
+"stages_reused", "seconds_saved", "units_ran", "units_reused" }`. A line that
+is not JSON, not a record by its schema, or a record whose `finished` is no real time (such as month 19
 or February 31) is skipped, and one line on stderr says how many. In the
 text table, a control character in a repo or an entry point, such as a line
 break, prints as a `\u` escape, so each row stays one line; `--json` keeps the
