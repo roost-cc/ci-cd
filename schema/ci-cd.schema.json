@@ -324,16 +324,21 @@
           "minimum": 1
         },
         "inputs": {
-          "title": "Where a unit's command leaves the files that the unit read, inside CI_CD_UNIT_DIR: file, an inputs file (ci-cd-inputs/v1), or v8_coverage, a directory of Node's V8 coverage files. Exactly one of them.",
+          "title": "The sources of the files that a unit read: file, an inputs file (ci-cd-inputs/v1) that the unit's command leaves inside CI_CD_UNIT_DIR; v8_coverage, a directory of Node's V8 coverage files that it leaves there; recorder, the record of the files that the unit's processes opened. At least one of them, and not both file and v8_coverage.",
+          "description": "inputs sets file, v8_coverage or recorder, and not both file and v8_coverage",
           "type": "object",
           "minProperties": 1,
-          "maxProperties": 1,
+          "not": { "required": ["file", "v8_coverage"] },
           "additionalProperties": false,
           "properties": {
             "file": { "$ref": "#/$defs/unit-path" },
             "v8_coverage": {
               "title": "A directory that the run removes after it has read it, so it is not a report of the unit and holds none: bin/ci validate checks that, which a schema cannot.",
               "$ref": "#/$defs/unit-path"
+            },
+            "recorder": {
+              "title": "The unit's inputs include the record of the files that its processes opened, which the run's recorder writes (README Units). The one value is true; a stage that does not rely on the record leaves the key out.",
+              "const": true
             }
           }
         },

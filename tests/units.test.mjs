@@ -181,6 +181,37 @@ describe('unitFiles', () => {
     assert.deepEqual(files.tracked(['dir/b.js']), ['dir', 'lib/b.js']);
   });
 
+  test('with inputs.recorder, a tracked symbolic link is common whatever the pathspecs match', (t) => {
+    // lib/link.js matches discovered and lib/link.md matches ignored. Each
+    // commit after the first changes where one link points, adds one or deletes one.
+    const links = (targets) => (dir) => {
+      for (const [name, target] of Object.entries(targets)) symlinkSync(target, join(dir, 'app/lib', name));
+    };
+    const commits = {
+      'a discovered link points elsewhere': { 'link.js': 'b.js', 'link.md': 'notes.md' },
+      'an ignored link points elsewhere': { 'link.js': 'a.js', 'link.md': '../docs/guide.md' },
+      'a discovered link is added': { 'link.js': 'a.js', 'link.md': 'notes.md', 'more.js': 'b.js' },
+      'an ignored link is added': { 'link.js': 'a.js', 'link.md': 'notes.md', 'more.md': 'notes.md' },
+      'a discovered link is deleted': { 'link.md': 'notes.md' },
+      'an ignored link is deleted': { 'link.js': 'a.js' },
+    };
+    const common = (units, targets) => filesOf(t, FILES, units, links(targets)).files.common;
+    const recorder = { ...UNITS, inputs: { recorder: true, file: 'inputs.json' } };
+    const before = common(recorder, { 'link.js': 'a.js', 'link.md': 'notes.md' });
+    for (const [name, targets] of Object.entries(commits)) {
+      assert.notEqual(common(recorder, targets), before, name);
+    }
+    // Without recorder, a link is in the class that its name matches: a change
+    // of its target keeps the common hash, and only the names of the discovered
+    // files are common.
+    const plain = { ...UNITS, inputs: { file: 'inputs.json' } };
+    const plainBefore = common(plain, { 'link.js': 'a.js', 'link.md': 'notes.md' });
+    for (const [name, targets] of Object.entries(commits)) {
+      const changes = name.startsWith('a discovered link is ');
+      (changes ? assert.notEqual : assert.equal)(common(plain, targets), plainBefore, name);
+    }
+  });
+
   test('throws when a path of the tree is not UTF-8, so the run uses no unit cache', (t) => {
     const { dir } = repo(t, FILES);
     for (const byte of [0xfe, 0xff]) {

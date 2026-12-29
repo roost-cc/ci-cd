@@ -276,16 +276,25 @@ printf 'test: validate checks a version 2 file against its schema\n'
 
   # A test stage with units sets the seven keys of units, no commands and no
   # helpers, and one path for each report. Each variant of gate-v2-units below
-  # applies the JS statements $2 to its .ci-cd.json, as `c`, and breaks one rule.
+  # applies the JS statements $2 to its .ci-cd.json, as `c`: accepts_units
+  # checks that the variant is valid, and refuses_units that it breaks one rule.
   run_ci gate-v2-units validate >"$V2_DIR/units.out"
   assert_contains "$V2_DIR/units.out" "ci-cd: config valid:"
-  refuses_units() {
+  units_variant() {
     node -e '
       const fs = require("node:fs");
       const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
       eval(process.argv[3]);
       fs.writeFileSync(process.argv[2], JSON.stringify(c));
     ' "$ROOT/tests/fixtures/gate-v2-units/.ci-cd.json" "$V2_DIR/units-$1.json" "$2"
+  }
+  accepts_units() {
+    units_variant "$1" "$2"
+    "$ROOT/bin/ci" validate --config "$V2_DIR/units-$1.json" >"$V2_DIR/units-$1.out"
+    assert_contains "$V2_DIR/units-$1.out" "ci-cd: config valid:"
+  }
+  refuses_units() {
+    units_variant "$1" "$2"
     if "$ROOT/bin/ci" validate --config "$V2_DIR/units-$1.json" >"$V2_DIR/units-$1.out" 2>&1; then
       fail "validate must refuse units-$1.json"
     fi
@@ -298,9 +307,21 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses_units commands 'c.stages.unit.commands = ["true"]' 'stages.unit.commands: is not allowed here'
   refuses_units helpers 'c.stages.unit.helpers = { node: [{ script: "test" }] }' 'stages.unit.helpers: is not allowed here'
   refuses_units concurrency-0 'c.stages.unit.units.concurrency = 0' 'stages.unit.units.concurrency: must be >= 1'
-  refuses_units inputs-both 'c.stages.unit.units.inputs.v8_coverage = "v8"' \
-    'stages.unit.units.inputs: must NOT have more than 1 properties'
+  # units.inputs sets at least one of file, v8_coverage and recorder, at most
+  # one of file and v8_coverage, and recorder only as true.
+  accepts_units inputs-recorder 'c.stages.unit.units.inputs = { recorder: true }'
+  accepts_units inputs-recorder-file 'c.stages.unit.units.inputs = { recorder: true, file: "inputs.json" }'
+  accepts_units inputs-recorder-v8 'c.stages.unit.units.inputs = { recorder: true, v8_coverage: "v8" }'
+  accepts_units inputs-v8 'c.stages.unit.units.inputs = { v8_coverage: "v8" }'
+  sources='stages.unit.units.inputs: inputs sets file, v8_coverage or recorder, and not both file and v8_coverage'
+  refuses_units inputs-both 'c.stages.unit.units.inputs.v8_coverage = "v8"' "$sources"
+  refuses_units inputs-both-recorder 'c.stages.unit.units.inputs = { recorder: true, file: "i.json", v8_coverage: "v8" }' \
+    "$sources"
   refuses_units inputs-none 'c.stages.unit.units.inputs = {}' 'stages.unit.units.inputs: must NOT have fewer than 1 properties'
+  refuses_units inputs-recorder-false 'c.stages.unit.units.inputs = { recorder: false, file: "inputs.json" }' \
+    'stages.unit.units.inputs.recorder: must be equal to constant'
+  refuses_units inputs-recorder-text 'c.stages.unit.units.inputs = { recorder: "true" }' \
+    'stages.unit.units.inputs.recorder: must be equal to constant'
   refuses_units junit-list 'c.stages.unit.reports.junit = ["junit.xml"]' 'stages.unit.reports.junit: must be string'
   refuses_units coverage-list 'c.stages.unit.reports.coverage = ["coverage.lcov"]' 'stages.unit.reports.coverage: must be string'
   # A unit's report and inputs paths stay inside CI_CD_UNIT_DIR: no absolute path, and no . or .. segment.
@@ -345,14 +366,7 @@ printf 'test: validate checks a version 2 file against its schema\n'
   refuses_units ignored-absolute 'c.stages.unit.units.ignored = ["/tmp/*"]' "stages.unit.units.ignored[0]: $pathspec"
   refuses_units ignored-up 'c.stages.unit.units.ignored = ["docs/../../x"]' "stages.unit.units.ignored[0]: $pathspec"
   # A name that only starts with two dots is inside the directory.
-  node -e '
-    const fs = require("node:fs");
-    const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    c.stages.unit.reports.junit = "out/..junit.xml";
-    fs.writeFileSync(process.argv[2], JSON.stringify(c));
-  ' "$ROOT/tests/fixtures/gate-v2-units/.ci-cd.json" "$V2_DIR/units-dots.json"
-  "$ROOT/bin/ci" validate --config "$V2_DIR/units-dots.json" >"$V2_DIR/units-dots.out"
-  assert_contains "$V2_DIR/units-dots.out" "ci-cd: config valid:"
+  accepts_units dots 'c.stages.unit.reports.junit = "out/..junit.xml"'
 
   # promotion queue: the queue lands the repo's changes (v1 and v2).
   printf '{ "version": 1, "project": { "name": "queue" }, "promotion": "queue", "actions": {} }\n' >"$V2_DIR/queue-v1.json"
