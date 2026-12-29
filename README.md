@@ -442,7 +442,10 @@ files, goes in `units.whole_tree`.
 
 A path is absolute, or taken from the directory of `.ci-cd.json`; both name
 the same file. The run keeps each path that git tracks in the tree, once, and
-drops the others. A dependency under `node_modules` is covered by the
+drops the others. Git keeps a symbolic link as the name of its target, so for
+a path that goes through a link the run also keeps each tracked link on the
+way and the tracked file that the path reaches. It does the same for the
+config, the quarantine list and the lockfiles, which are common. A dependency under `node_modules` is covered by the
 lockfiles, which are common.
 
 **V8 coverage.** `units.inputs.v8_coverage` names a directory inside
@@ -471,12 +474,16 @@ NODE_V8_COVERAGE="$CI_CD_UNIT_DIR/v8" node --test --experimental-test-coverage \
 **The key.** Each unit has an id: the SHA-256 of the JSON text of
 `{ "format": 3, "project", "stage", "unit", "mode", "target", "platform" }`,
 with `project` from `.ci-cd.json`. The common hash is the SHA-256 of the JSON
-text of the common files, each with git's hash of its content, and of the
+text of the common files, each with its mode and git's hash of its content
+(so a change of the executable bit alone counts), and of the
 names of the discovered files, both in path order. A unit's key is the SHA-256
 of the JSON text of `{ "format": 3, "id", "list", "common", "files" }`, where
 `list` is the file name of the list of the unit's inputs (see "The lists"), and
-`files` holds each path of the unit's inputs with git's hash of its content in
-this tree, or `null` when the tree has no such file. A unit of `whole_tree`, and a
+`files` holds each path of the unit's inputs with its mode and git's hash of
+its content in this tree, or `null` when the tree has no such file. When a
+path of the tree is not UTF-8, the run uses no unit cache: it is a cache
+failure, and every unit runs. A name that `list` prints that is not UTF-8
+fails the stage before its first unit. A unit of `whole_tree`, and a
 unit whose command left no valid inputs (no inputs file, one that the schema
 refuses, or no valid V8 coverage), has the key of the whole tree instead,
 `{ "format": 3, "id", "tree" }`: it runs again after any commit. The run

@@ -1,13 +1,13 @@
 // lib/units.mjs: the pool that runs the units of a stage a few at a time, the
 // classes of a tree's files for the units' keys, and a unit's inputs file.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, test } from 'node:test';
 
 import { validateInputs } from '../lib/schemas.mjs';
-import { inPool, readInputsFile, unitFiles } from '../lib/units.mjs';
+import { inPool, listUnits, readInputsFile, unitFiles } from '../lib/units.mjs';
 import { git, repo as gitRepo } from './git-repo.mjs';
 import { tempDir } from './temp-dir.mjs';
 
@@ -32,9 +32,16 @@ const FILES = {
 const UNITS = { discovered: ['**/*.js'], ignored: ['**/*.md'] };
 const FIXED = ['.ci-cd.json', 'ci/quarantine.json', 'deps.lock'];
 
-// unitFiles of the tree of `files`, from app/.
-function filesOf(t, files, units = UNITS) {
-  const { dir, tree } = repo(t, files);
+// unitFiles of the tree of `files`, from app/. `change`, when given, changes
+// the checkout at its directory before the commit: a link, a mode, a name.
+function filesOf(t, files, units = UNITS, change = null) {
+  const { dir } = repo(t, files);
+  if (change) {
+    change(dir);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'change');
+  }
+  const tree = git(dir, 'rev-parse', 'HEAD^{tree}');
   return { dir, files: unitFiles(join(dir, 'app'), tree, units, FIXED) };
 }
 
@@ -84,7 +91,13 @@ describe('unitFiles', () => {
 
   test('a path that starts with a space keeps its class, also as the first path that git lists', (t) => {
     // .ci-cd.json at the top, so the path that git lists first is ' first.md' or ' first.js'.
-    const files = { '.ci-cd.json': '{}\n', ' first.md': 'a\n', 'first.md': 'b\n', ' first.js': 'c\n', 'lib.js': 'd\n' };
+    const files = {
+      '.ci-cd.json': '{}\n',
+      ' first.md': 'a\n',
+      'first.md': 'b\n',
+      ' first.js': 'c\n',
+      'lib.js': 'd\n',
+    };
     const common = (changed, units) => {
       const { dir, tree } = repo(t, { ...files, ...changed });
       return unitFiles(dir, tree, units, ['.ci-cd.json']).common;
@@ -122,11 +135,61 @@ describe('unitFiles', () => {
     );
   });
 
-  test("hashOf gives git's hash of a file of the tree, and null for a file it does not hold", (t) => {
+  test("hashOf gives the mode and git's hash of a file of the tree, and null for a file it does not hold", (t) => {
     const { dir, files } = filesOf(t, FILES);
-    assert.equal(files.hashOf('lib/a.js'), git(dir, 'rev-parse', 'HEAD:app/lib/a.js'));
-    assert.equal(files.hashOf('../README.md'), git(dir, 'rev-parse', 'HEAD:README.md'));
+    assert.equal(files.hashOf('lib/a.js'), `100644 ${git(dir, 'rev-parse', 'HEAD:app/lib/a.js')}`);
+    assert.equal(files.hashOf('../README.md'), `100644 ${git(dir, 'rev-parse', 'HEAD:README.md')}`);
     assert.equal(files.hashOf('lib/missing.js'), null);
+  });
+
+  test('a change of the executable bit alone changes the common hash, or the hash of a discovered file', (t) => {
+    const { files } = filesOf(t, FILES);
+    const executable = (name) => filesOf(t, FILES, UNITS, (dir) => chmodSync(join(dir, name), 0o755)).files;
+    for (const name of ['app/data.txt', 'app/deps.lock']) {
+      assert.notEqual(executable(name).common, files.common, name);
+    }
+    const discovered = executable('app/lib/a.js');
+    assert.equal(discovered.common, files.common);
+    assert.notEqual(discovered.hashOf('lib/a.js'), files.hashOf('lib/a.js'));
+    assert.match(discovered.hashOf('lib/a.js'), /^100755 /);
+  });
+
+  test('a change to the target of a fixed file that is a link changes the common hash, also through a linked directory', (t) => {
+    // The quarantine list is a link to an ignored file. The lockfile is a link
+    // to a file in a linked directory whose files are ignored.
+    const units = { discovered: ['**/*.js'], ignored: ['**/*.md', 'real/**'] };
+    const { 'app/ci/quarantine.json': quarantine, 'app/deps.lock': lock, ...rest } = FILES;
+    const common = (notes, locked) =>
+      filesOf(t, { ...rest, 'app/lib/notes.md': notes, 'app/real/deps.lock': locked }, units, (dir) => {
+        mkdirSync(join(dir, 'app/ci'));
+        symlinkSync('../lib/notes.md', join(dir, 'app/ci/quarantine.json'));
+        symlinkSync('real', join(dir, 'app/linked'));
+        symlinkSync('linked/deps.lock', join(dir, 'app/deps.lock'));
+      }).files.common;
+    const before = common(quarantine, lock);
+    assert.notEqual(common('changed\n', lock), before, 'the target of a linked file');
+    assert.notEqual(common(quarantine, 'changed\n'), before, 'the target through a linked directory');
+  });
+
+  test('tracked adds the tracked links on the way to a file, and the file they reach', (t) => {
+    const { files } = filesOf(t, FILES, UNITS, (dir) => {
+      symlinkSync('a.js', join(dir, 'app/lib/link.js'));
+      symlinkSync('lib', join(dir, 'app/dir'));
+    });
+    assert.deepEqual(files.tracked(['lib/link.js']), ['lib/a.js', 'lib/link.js']);
+    assert.deepEqual(files.tracked(['dir/link.js']), ['dir', 'lib/a.js', 'lib/link.js']);
+    assert.deepEqual(files.tracked(['dir/b.js']), ['dir', 'lib/b.js']);
+  });
+
+  test('throws when a path of the tree is not UTF-8, so the run uses no unit cache', (t) => {
+    const { dir } = repo(t, FILES);
+    for (const byte of [0xfe, 0xff]) {
+      writeFileSync(Buffer.concat([Buffer.from(join(dir, 'app/data-')), Buffer.from([byte])]), 'data\n');
+    }
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'names');
+    const tree = git(dir, 'rev-parse', 'HEAD^{tree}');
+    assert.throws(() => unitFiles(join(dir, 'app'), tree, UNITS, FIXED), /not UTF-8/);
   });
 
   test('throws when git cannot read the tree', (t) => {
@@ -135,10 +198,23 @@ describe('unitFiles', () => {
   });
 });
 
+describe('listUnits', () => {
+  const units = { list: 'list', whole_tree: [] };
+  const printing = (stdout) => async () => ({ code: 0, stdout, output: '' });
+
+  test('takes each line that the list prints as bytes, and fails on a name that is not UTF-8', async () => {
+    assert.deepEqual(await listUnits(units, printing(Buffer.from('a b\n\nc é\n'))), ['a b', 'c é']);
+    await assert.rejects(listUnits(units, printing(Buffer.from([0x61, 0xfe, 0x0a]))), /not UTF-8/);
+  });
+});
+
 describe('the inputs file', () => {
   test('the schema takes the example of the README, and refuses a file without files', async () => {
     assert.deepEqual(
-      await validateInputs({ schema: 'ci-cd-inputs/v1', files: ['lib/a.js', '/abs/path/to/repo/lib/b.js'] }),
+      await validateInputs({
+        schema: 'ci-cd-inputs/v1',
+        files: ['lib/a.js', '/abs/path/to/repo/lib/b.js'],
+      }),
       [],
     );
     assert.deepEqual(await validateInputs({ schema: 'ci-cd-inputs/v1' }), [
@@ -154,7 +230,9 @@ describe('the inputs file', () => {
       return readInputsFile(join(dir, name));
     };
     assert.deepEqual(await at('good.json', '{"schema":"ci-cd-inputs/v1","files":["a.js"]}'), { files: ['a.js'] });
-    assert.deepEqual(await readInputsFile(join(dir, 'none.json')), { problem: 'it wrote no inputs file' });
+    assert.deepEqual(await readInputsFile(join(dir, 'none.json')), {
+      problem: 'it wrote no inputs file',
+    });
     assert.match((await at('bad.json', 'not json')).problem, /^its inputs file is not JSON: /);
     assert.match((await at('invalid.json', '{"schema":"ci-cd-inputs/v1"}')).problem, /^its inputs file is not valid: /);
   });
