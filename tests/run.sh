@@ -5086,8 +5086,9 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     FAKE_RECORDER="$ROOT/tests/fixtures/recorder-tools/fake-recorder.mjs"
     v2_repo units-recorder gate-v2-units-recorder
     # The cases with the fake recorder need the scope numbers of user systemd.
-    # This is the check of lib/scope.mjs (canScope), with the same flags.
-    if systemd-run --user --scope --quiet --collect --expand-environment=no -- true 2>/dev/null; then
+    # canScope() of lib/scope.mjs says whether this machine has them.
+    if node -e 'import(process.argv[1]).then(async (m) => process.exit((await m.canScope()).ok ? 0 : 1))' \
+      "$ROOT/lib/scope.mjs"; then
       SCOPES=1
     else
       SCOPES=

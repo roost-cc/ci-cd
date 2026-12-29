@@ -1082,21 +1082,8 @@ config's `recorder` names the recorder's command line (see
 **The script that ships.** `recorder/open-files.bt` is a recorder for
 [`bpftrace`](https://github.com/bpftrace/bpftrace) on Linux. It records at the
 kernel function `security_file_open`, for the user id that the gate gives,
-with a buffer of 4,096 pages (16 MiB) for all CPUs. Without its comments:
-
-```text
-config = {
-  perf_rb_pages = 4096;
-}
-
-fentry:security_file_open
-/uid == $1/
-{
-  print((cgroup, path(args.file.f_path)));
-}
-```
-
-Only root can load it, so the gate starts it through `sudo` (see "Install on
+and prints the cgroup number and the resolved path of each open. Its
+comments give the size of its buffer and why. Only root can load it, so the gate starts it through `sudo` (see "Install on
 a machine" below).
 
 **When the recorder runs.** A run starts the recorder at most once, directly
@@ -1104,7 +1091,7 @@ before the first unit that must run of a stage that sets `recorder`, in a run
 that uses the result cache. A run that reuses every unit starts none, and
 neither does a run with no cache: it stores nothing, so it needs no inputs.
 Before the recorder, the run starts one user scope that runs `true`
-(`systemd-run --user --scope --quiet --collect --expand-environment=no -- true`).
+(`canScope()` in `lib/scope.mjs`).
 Then it starts the recorder's command, with its own user id as one more word,
 no shell and no standard input, and waits up to 30 s for the `attached_probes`
 line. The recorder ends when the run ends, also after a signal: the run
