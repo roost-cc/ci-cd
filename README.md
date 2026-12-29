@@ -2382,8 +2382,9 @@ through `tests/node-test.sh`. It writes a JUnit report and an LCOV report under
   tests of the test runners, `tests/runners.test.mjs`, of the result cache,
   `tests/cache.test.mjs`, of the run log, `tests/run-log.test.mjs`, of a
   test stage's units, `tests/units.test.mjs` and `tests/units-inputs.test.mjs`,
-  and of a command in a systemd user scope, `tests/scope.test.mjs`, in
-  process. It writes `reports/unit.xml` and `reports/unit.lcov`.
+  of a command in a systemd user scope, `tests/scope.test.mjs`, and of the
+  record of opened files, `tests/recorder.test.mjs`, in process. It writes
+  `reports/unit.xml` and `reports/unit.lcov`.
 - `npm run test:e2e` runs `tests/run.sh`, the suite that drives `bin/ci`
   against the fixture repos, as one `node:test` test (`tests/run.test.mjs`).
   Node counts the coverage of every `bin/ci` child process. It writes
