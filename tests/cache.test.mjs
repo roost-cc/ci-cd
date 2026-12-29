@@ -1158,16 +1158,25 @@ describe('a kernel lock', () => {
     const script =
       `const { withFileLock } = await import(${JSON.stringify(LOCK_MODULE)});` +
       `await withFileLock(${JSON.stringify(lock)}, async () => {` +
-      `console.log('held'); await new Promise((r) => setTimeout(r, ${holdMs})); });`;
+      `console.log('held'); await new Promise((r) => setTimeout(r, ${holdMs}));` +
+      `console.log('leaving', Date.now()); });`;
     const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     const exited = new Promise((resolve) => child.once('exit', () => resolve(Date.now())));
+    let output = '';
+    child.stdout.on('data', (data) => {
+      output += data.toString();
+    });
     const held = new Promise((resolve, reject) => {
-      child.stdout.on('data', (data) => data.toString().includes('held') && resolve());
+      child.stdout.on('data', () => output.includes('held') && resolve());
       child.once('exit', () => reject(new Error('the holder ended before it took the lock')));
     });
-    return { child, held, exited };
+    // The time at which the holder was about to give the lock up: the lock
+    // is free before the process exits, so a second holder may come in
+    // between the two.
+    const left = exited.then(() => Number(/leaving (\d+)/.exec(output)?.[1]));
+    return { child, held, exited, left };
   }
 
   test('lets one holder in at a time in one process, and keeps the lock file', async (t) => {
@@ -1189,13 +1198,13 @@ describe('a kernel lock', () => {
 
   test('waits for a live holder in another process, however old its lock file is', async (t) => {
     const lock = join(tempDir(t), 'lock');
-    const { held, exited } = holder(lock, 1500);
+    const { held, left } = holder(lock, 1500);
     await held;
     // An old lock file says nothing about whether the lock is held.
     const old = new Date(Date.now() - 120_000);
     utimesSync(lock, old, old);
     const entered = await withFileLock(lock, async () => Date.now());
-    assert.ok(entered >= (await exited), 'the second holder came in before the first one ended');
+    assert.ok(entered >= (await left), 'the second holder came in before the first one ended');
     assert.equal(existsSync(lock), true);
   });
 
