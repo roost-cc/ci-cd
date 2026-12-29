@@ -414,8 +414,9 @@ classes, for each stage with units:
 
 1. **Common:** an input of every unit of the stage. The class holds
    `.ci-cd.json`, the quarantine list, the files of `setup.lockfiles`, each
-   tracked file outside the directory of `.ci-cd.json`, and each tracked file
-   that matches neither `discovered` nor `ignored`.
+   tracked file outside the directory of `.ci-cd.json`, each tracked file
+   that matches neither `discovered` nor `ignored`, and, for a stage that sets
+   `units.inputs.recorder`, each tracked symbolic link.
 2. **Discovered:** a file that matches `units.discovered`. It is an input of a
    unit only when the unit's inputs name it. List here the kinds of file that
    the units' inputs can see, for example `**/*.js` for V8 coverage.
@@ -431,6 +432,18 @@ cannot see, such as a file read inside a container or a generated file that
 git ignores, must stay common: keep its sources out of `discovered`. A unit
 that reads discovered files as data, such as a test that scans the source
 files, goes in `units.whole_tree`.
+
+For a stage that sets `units.inputs.recorder`, each tracked symbolic link is
+common, whatever `discovered` and `ignored` match. The record of opened files
+names the file at the end of a link, never the link, and git keeps a link as
+the name of its target. So a commit that changes where a link points would
+change no recorded input of a unit that read through it, and the run would
+reuse a pass that the new target may break. With the rule, a commit that
+changes, adds or deletes a tracked link runs every unit of the stage. The
+target of a link is an input like any other file: the record names it by its
+own path. A link whose target is outside the checkout leads to a file that is
+no input of any unit. A stage without `recorder` classes a link by its name,
+as any other file.
 
 **The inputs file.** `units.inputs.file` names a JSON file inside
 `CI_CD_UNIT_DIR` that the unit's command writes. Its schema is
@@ -930,10 +943,29 @@ are each one path:
   directory above it in the run's reports, nor a part of the report's path, may
   be a link. Else the report is missing. A link could break when the run
   removes other files of the unit or moves its reports into place.
-- `inputs` says where the unit's command leaves the files that the unit read,
-  inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
-  `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).
-  The run removes that directory after it has read it, so `ci validate`
+- `inputs` names the sources of the files that a unit read. It has three
+  keys: `file`, an inputs file that the unit's command leaves inside
+  `CI_CD_UNIT_DIR`; `v8_coverage`, a directory of Node's V8 coverage files
+  (`NODE_V8_COVERAGE`) that it leaves there; and `recorder`, whose one value
+  is `true`: the unit's inputs include the record of the files that the
+  unit's processes opened. A stage that does not rely on that record leaves
+  `recorder` out. `inputs` sets at least one key, and never both `file` and
+  `v8_coverage`, so it takes one of these forms:
+
+  ```json
+  "inputs": { "file": "inputs.json" }
+  "inputs": { "v8_coverage": "v8" }
+  "inputs": { "recorder": true }
+  "inputs": { "recorder": true, "file": "inputs.json" }
+  "inputs": { "recorder": true, "v8_coverage": "v8" }
+  ```
+
+  With `recorder` and one of the other two keys, the unit's inputs are the
+  files of both sources. `ci validate` refuses an empty `inputs`, `file`
+  beside `v8_coverage`, and a `recorder` that is not `true`. A stage that sets
+  `recorder` counts each tracked symbolic link as common (see
+  [Units in the cache](#units-in-the-cache)).
+  The run removes the `v8_coverage` directory after it has read it, so `ci validate`
   refuses a `v8_coverage` that is one of the two reports or a directory that
   holds one. The run reads, and removes, only an inputs file or a directory
   inside `CI_CD_UNIT_DIR` that it reaches with no symbolic link, as for a
