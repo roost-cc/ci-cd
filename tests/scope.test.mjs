@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
-import { canScope, scopeName, spawnInScope, stopScopes } from '../lib/scope.mjs';
+import { canScope, SCOPE_FLAGS, scopeName, spawnInScope, stopScopes } from '../lib/scope.mjs';
 import { tempDir } from './temp-dir.mjs';
 
 // Skips the test `t` with the reason when the machine cannot start a scope.
@@ -113,29 +113,29 @@ describe('canScope', () => {
     // canScope keeps its result for the process, so the case runs in a child
     // process with an empty PATH.
     const dir = tempDir(t, 'ci-cd-no-path-');
+    // The child also runs the same scope with a sync spawn, as the case below
+    // does in this process, so the case below agrees with canScope here too.
     const script = [
-      `import { canScope } from ${JSON.stringify(new URL('../lib/scope.mjs', import.meta.url).href)};`,
-      'process.stdout.write(JSON.stringify(await canScope()));',
+      "import { spawnSync } from 'node:child_process';",
+      `import { canScope, SCOPE_FLAGS } from ${JSON.stringify(new URL('../lib/scope.mjs', import.meta.url).href)};`,
+      "const direct = spawnSync('systemd-run', [...SCOPE_FLAGS, '--', 'true']);",
+      'const check = await canScope();',
+      'process.stdout.write(JSON.stringify({ check, direct: { status: direct.status, code: direct.error?.code } }));',
     ].join('\n');
     const printed = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
       env: { PATH: dir },
       encoding: 'utf8',
     });
-    const result = JSON.parse(printed);
-    assert.equal(result.ok, false);
-    assert.match(result.why, /systemd-run/);
-    assert.doesNotMatch(result.why, /\n/);
+    const { check, direct } = JSON.parse(printed);
+    assert.equal(check.ok, false);
+    assert.match(check.why, /systemd-run/);
+    assertCheckAgrees(check, direct);
   });
 
   test('is ok exactly when a scope that runs true exits 0', async (t) => {
-    const direct = spawnSync(
-      'systemd-run',
-      ['--user', '--scope', '--quiet', '--collect', '--expand-environment=no', '--', 'true'],
-      { encoding: 'utf8' },
-    );
+    const direct = spawnSync('systemd-run', [...SCOPE_FLAGS, '--', 'true']);
     const check = await canScope();
-    assert.equal(check.ok, direct.status === 0);
-    if (!check.ok) assert.equal(check.why, (direct.stderr || direct.error?.message).split('\n')[0]);
+    assertCheckAgrees(check, { status: direct.status, code: direct.error?.code });
     if (!check.ok) t.diagnostic(`no user scope: ${check.why}`);
   });
 });
@@ -161,6 +161,20 @@ describe('stopScopes', () => {
     await stopScopes(runId());
   });
 });
+
+// Asserts that the result `check` of canScope agrees with `direct`, the exit
+// status and the spawn error's code of the same scope run with a sync spawn.
+// The two calls word an error each in their own way, and an error line can
+// name something that differs between two runs, so a failed check is compared
+// only on what both share: a reason of one line, which names the spawn
+// error's code when systemd-run could not start.
+function assertCheckAgrees(check, direct) {
+  assert.equal(check.ok, direct.status === 0);
+  if (check.ok) return;
+  assert.match(check.why, /\S/);
+  assert.doesNotMatch(check.why, /\n/);
+  if (direct.code) assert.ok(check.why.includes(direct.code), check.why);
+}
 
 // Whether the process `pid` runs and is not a zombie.
 function alive(pid) {
