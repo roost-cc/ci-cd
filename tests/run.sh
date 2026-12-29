@@ -710,19 +710,38 @@ EOF
   assert_check_fails crash '["test"]'
   assert_json "$RECORD" "r.exit_code === 1 && r.error === null"
 
+  # The PID of the sleep that a step printed as step-pid=<pid> in the file $1.
+  step_pid() {
+    sed -n 's/.*step-pid=\([0-9][0-9]*\).*/\1/p' "$1" | head -n 1
+  }
+  # Whether the sleep that a step printed in $1 still runs; it is stopped if so.
+  step_running() {
+    pid=$(step_pid "$1")
+    test -n "$pid" || fail "no step-pid in $1: $(cat "$1")"
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+      return 0
+    fi
+    return 1
+  }
+  # Stops the sleep that a step printed in $1, which nothing else stops.
+  stop_step() {
+    step_running "$1" || true
+  }
+
   # an interrupted check stops its step, removes the worktree and writes no record
   cat >"$CHECK_DIR/slow.json" <<'EOF'
 {
   "version": 1,
   "project": { "name": "check-slow" },
-  "actions": { "test": { "commands": ["echo step-started; sleep 30.4242"] } }
+  "actions": { "test": { "commands": ["echo step-started; sleep 30.4242 & echo step-pid=$!; wait"] } }
 }
 EOF
   check_repo slow "$CHECK_DIR/slow.json"
   TMPDIR="$CHECK_TMP" "$ROOT/bin/ci" check HEAD --working-directory "$CHECK_DIR/slow" >"$CHECK_DIR/slow.out" 2>&1 &
   ci_pid=$!
   tries=0
-  until grep -q step-started "$CHECK_DIR/slow.out"; do
+  until grep -q step-pid= "$CHECK_DIR/slow.out"; do
     tries=$((tries + 1))
     test "$tries" -lt 100 || fail "the slow step did not start: $(cat "$CHECK_DIR/slow.out")"
     sleep 0.1
@@ -733,9 +752,9 @@ EOF
   slow_code=$?
   set -e
   test "$slow_code" -eq 143 || fail "an interrupted check must exit 143, got $slow_code: $(cat "$CHECK_DIR/slow.out")"
-  # Anchored, so the pattern does not match a shell whose command line holds it.
-  if pgrep -f '^sleep 30[.]4242$' >/dev/null; then
-    fail "the interrupted check left its step running: $(pgrep -af '^sleep 30[.]4242$')"
+  # The step's own sleep, by the PID that it printed: another suite's sleeps are not this test's.
+  if step_running "$CHECK_DIR/slow.out"; then
+    fail "the interrupted check left its step running"
   fi
   check_paths slow
   test ! -e "$RECORD" || fail "an interrupted check must write no record"
@@ -746,14 +765,14 @@ EOF
 {
   "version": 1,
   "project": { "name": "check-background" },
-  "actions": { "test": { "commands": ["sleep 6.4242 & echo step-done"] } }
+  "actions": { "test": { "commands": ["sleep 6.4242 & echo step-pid=$!; echo step-done"] } }
 }
 EOF
   check_repo background "$CHECK_DIR/background.json"
   started=$(date +%s)
   run_check background HEAD
   elapsed=$(($(date +%s) - started))
-  pkill -f '^sleep 6[.]4242$' || true
+  stop_step "$CHECK_DIR/background.out"
   test "$CHECK_CODE" -eq 0 || fail "the background step must pass: $(cat "$CHECK_DIR/background.out")"
   test "$elapsed" -lt 4 || fail "a background process must not delay the check: took ${elapsed}s"
   check_paths background
@@ -988,14 +1007,14 @@ EOF
 {
   "version": 1,
   "project": { "name": "gate-slow" },
-  "actions": { "test": { "commands": ["echo step-started; sleep 30.4343"] } }
+  "actions": { "test": { "commands": ["echo step-started; sleep 30.4343 & echo step-pid=$!; wait"] } }
 }
 EOF
   gate_repo slow "$GATE_DIR/slow.json"
   "$ROOT/bin/ci" gate --working-directory "$GATE_DIR/slow" >"$GATE_DIR/slow.out" 2>&1 &
   gate_pid=$!
   tries=0
-  until grep -q step-started "$GATE_DIR/slow.out"; do
+  until grep -q step-pid= "$GATE_DIR/slow.out"; do
     tries=$((tries + 1))
     test "$tries" -lt 100 || fail "the slow step did not start: $(cat "$GATE_DIR/slow.out")"
     sleep 0.1
@@ -1006,8 +1025,8 @@ EOF
   slow_code=$?
   set -e
   test "$slow_code" -eq 143 || fail "an interrupted gate must exit 143, got $slow_code: $(cat "$GATE_DIR/slow.out")"
-  if pgrep -f '^sleep 30[.]4343$' >/dev/null; then
-    fail "the interrupted gate left its step running: $(pgrep -af '^sleep 30[.]4343$')"
+  if step_running "$GATE_DIR/slow.out"; then
+    fail "the interrupted gate left its step running"
   fi
   test ! -e "$CHECKS" || fail "an interrupted gate must write nothing: $(ls -A "$CHECKS")"
 
@@ -1018,7 +1037,7 @@ EOF
   "$ROOT/bin/ci" gate --working-directory "$GATE_DIR/slow" >"$GATE_DIR/killed.out" 2>&1 &
   gate_pid=$!
   tries=0
-  until grep -q step-started "$GATE_DIR/killed.out" 2>/dev/null; do
+  until grep -q step-pid= "$GATE_DIR/killed.out" 2>/dev/null; do
     tries=$((tries + 1))
     test "$tries" -lt 100 || fail "the slow step did not start: $(cat "$GATE_DIR/killed.out")"
     sleep 0.1
@@ -1028,7 +1047,7 @@ EOF
   wait "$gate_pid"
   set -e
   # Nothing stops the step of a killed gate.
-  pkill -f '^sleep 30[.]4343$' || true
+  stop_step "$GATE_DIR/killed.out"
   test ! -e "$CHECKS" || fail "a killed gate must leave no file: $(ls -A "$CHECKS")"
 ) || exit 1
 
