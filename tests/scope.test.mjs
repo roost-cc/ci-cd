@@ -5,10 +5,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import { canScope, SCOPE_FLAGS, scopeName, spawnInScope, stopScopes } from '../lib/scope.mjs';
+import { alive } from './alive.mjs';
 import { tempDir } from './temp-dir.mjs';
 
 // Skips the test `t` with the reason when the machine cannot start a scope.
@@ -174,18 +175,4 @@ function assertCheckAgrees(check, direct) {
   assert.match(check.why, /\S/);
   assert.doesNotMatch(check.why, /\n/);
   if (direct.code) assert.ok(check.why.includes(direct.code), check.why);
-}
-
-// Whether the process `pid` runs and is not a zombie.
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
-  } catch {
-    return false;
-  }
 }
