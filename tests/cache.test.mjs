@@ -140,27 +140,34 @@ describe('the deployment config', () => {
   const CACHE = { location: 'c', keep_days: 30, run_log: 'r' };
   const COMMAND = ['sudo', '-n', '/usr/bin/bpftrace', '-f', 'json', '/usr/local/lib/ci-cd/open-files.bt'];
 
-  test('returns a recorder of null as null', async (t) => {
-    const { loaded } = await load(t, CACHE, null);
-    assert.equal(loaded.recorder, null);
-  });
+  /** Whether the deployment schema accepts a config with `cache` and `recorder`. */
+  async function schemaAccepts(cache, recorder) {
+    const { default: Ajv2020 } = await import('ajv/dist/2020.js');
+    const schema = JSON.parse(readFileSync(new URL('schema/ci-cd-deployment.schema.json', ROOT), 'utf8'));
+    return new Ajv2020().compile(schema)(deployment(cache, recorder));
+  }
 
-  test("returns a recorder's command line", async (t) => {
-    const { loaded } = await load(t, CACHE, { command: COMMAND });
-    assert.deepEqual(loaded.recorder, { command: COMMAND });
-  });
+  const example = readmeDeployment();
+  // [the case, cache, recorder]: the loader and the schema both accept each one.
+  const good = [
+    ['a relative and an absolute path', { location: '../c', keep_days: 30, run_log: '/var/runs' }, null],
+    ['a keep_days of 1', { location: 'c', keep_days: 1, run_log: 'r' }, null],
+    ['a recorder of null', CACHE, null],
+    ['a command line of one word', CACHE, { command: ['recorder'] }],
+    ["a recorder's command line", CACHE, { command: COMMAND }],
+    ["the README's example", example.cache, example.recorder],
+  ];
+  for (const [name, cache, recorder] of good) {
+    test(`loads ${name}`, async (t) => {
+      const { loaded, error } = await load(t, cache, recorder);
+      assert.equal(error, undefined);
+      assert.deepEqual(loaded.recorder, recorder);
+    });
 
-  test("loads the README's example", async (t) => {
-    const example = readmeDeployment();
-    const { loaded, error } = await load(t, example.cache, example.recorder);
-    assert.equal(error, undefined);
-    assert.deepEqual(loaded.recorder, example.recorder);
-  });
-
-  test('takes a command line of one word', async (t) => {
-    const { loaded } = await load(t, CACHE, { command: ['recorder'] });
-    assert.deepEqual(loaded.recorder, { command: ['recorder'] });
-  });
+    test(`the schema accepts ${name} too`, async () => {
+      assert.equal(await schemaAccepts(cache, recorder), true);
+    });
+  }
 
   // [the case, cache, recorder, the key that the message names]
   const bad = [
@@ -196,9 +203,7 @@ describe('the deployment config', () => {
     });
 
     test(`the schema refuses ${name} too`, async () => {
-      const { default: Ajv2020 } = await import('ajv/dist/2020.js');
-      const schema = JSON.parse(readFileSync(new URL('schema/ci-cd-deployment.schema.json', ROOT), 'utf8'));
-      assert.equal(new Ajv2020().compile(schema)(deployment(cache, recorder)), false);
+      assert.equal(await schemaAccepts(cache, recorder), false);
     });
   }
 });
