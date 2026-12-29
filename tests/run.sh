@@ -44,6 +44,26 @@ run_ci() {
   "$ROOT/bin/ci" "$@" --working-directory "$ROOT/tests/fixtures/$fixture"
 }
 
+# The PID of the sleep that a step printed as step-pid=<pid> in the file $1.
+step_pid() {
+  sed -n 's/.*step-pid=\([0-9][0-9]*\).*/\1/p' "$1" | head -n 1
+}
+# Whether the sleep that a step printed in $1 still runs; it is stopped if so.
+# The tests of ci check and of ci gate both use it, each in a subshell of its own.
+step_running() {
+  pid=$(step_pid "$1")
+  test -n "$pid" || fail "no step-pid in $1: $(cat "$1")"
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    return 0
+  fi
+  return 1
+}
+# Stops the sleep that a step printed in $1, which nothing else stops.
+stop_step() {
+  step_running "$1" || true
+}
+
 printf 'test: generic validate/run/artifacts\n'
 run_ci generic-command validate --target local --platform linux/amd64
 CI_ARTIFACTS_DIR="$ARTIFACTS_DIR/generic" run_ci generic-command run test --target local --platform linux/amd64
@@ -724,24 +744,6 @@ EOF
   assert_check_fails crash '["test"]'
   assert_json "$RECORD" "r.exit_code === 1 && r.error === null"
 
-  # The PID of the sleep that a step printed as step-pid=<pid> in the file $1.
-  step_pid() {
-    sed -n 's/.*step-pid=\([0-9][0-9]*\).*/\1/p' "$1" | head -n 1
-  }
-  # Whether the sleep that a step printed in $1 still runs; it is stopped if so.
-  step_running() {
-    pid=$(step_pid "$1")
-    test -n "$pid" || fail "no step-pid in $1: $(cat "$1")"
-    if kill -0 "$pid" 2>/dev/null; then
-      kill -KILL "$pid" 2>/dev/null || true
-      return 0
-    fi
-    return 1
-  }
-  # Stops the sleep that a step printed in $1, which nothing else stops.
-  stop_step() {
-    step_running "$1" || true
-  }
 
   # an interrupted check stops its step, removes the worktree and writes no record
   cat >"$CHECK_DIR/slow.json" <<'EOF'
