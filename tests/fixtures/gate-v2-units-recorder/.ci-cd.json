@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "project": { "name": "gate-v2-units-recorder" },
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": { "commands": ["true"], "lockfiles": ["deps.lock"] },
+    "lint": { "skip": "no linter: the fixture is plain shell" },
+    "typecheck": { "skip": "no type checker: the fixture is plain shell" },
+    "unit": {
+      "units": {
+        "list": "git ls-files -- 'tests/*.test.sh'",
+        "command": "sh units/unit.sh",
+        "concurrency": 2,
+        "inputs": { "recorder": true, "file": "inputs.json" },
+        "discovered": ["tests/**", "data/**", "units/**"],
+        "ignored": [],
+        "whole_tree": []
+      },
+      "reports": { "junit": "junit.xml", "coverage": "coverage.lcov" }
+    },
+    "integration": { "skip": "no integration tests in the fixture" },
+    "e2e": { "skip": "no browser or CLI flow to drive" },
+    "coverage": { "changed_lines": 70, "floor": 60, "exclude": [] },
+    "vulns": { "fail_on": "high" }
+  }
+}

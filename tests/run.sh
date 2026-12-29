@@ -300,6 +300,8 @@ printf 'test: validate checks a version 2 file against its schema\n'
   # checks that the variant is valid, and refuses_units that it breaks one rule.
   run_ci gate-v2-units validate >"$V2_DIR/units.out"
   assert_contains "$V2_DIR/units.out" "ci-cd: config valid:"
+  run_ci gate-v2-units-recorder validate >"$V2_DIR/units-recorder.out"
+  assert_contains "$V2_DIR/units-recorder.out" "ci-cd: config valid:"
   units_variant() {
     node -e '
       const fs = require("node:fs");
