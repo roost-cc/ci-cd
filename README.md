@@ -925,16 +925,23 @@ are each one path:
   `CI_CD_UNIT_DIR`. `ci validate` refuses an absolute path and a path with a
   `.` or `..` segment, here and in `inputs`, and a `junit` and a `coverage`
   that name the same path. When the unit has run, each report must be a
-  regular file of its own inside `CI_CD_UNIT_DIR`, also after each symbolic
-  link on its path is resolved; else the report is missing.
+  regular file of its own inside `CI_CD_UNIT_DIR` (no hard link to the other
+  report), reached with no symbolic link: neither `CI_CD_UNIT_DIR` nor a
+  directory above it in the run's reports, nor a part of the report's path, may
+  be a link. Else the report is missing. A link could break when the run
+  removes other files of the unit or moves its reports into place.
 - `inputs` says where the unit's command leaves the files that the unit read,
   inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
   `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).
   The run removes that directory after it has read it, so `ci validate`
   refuses a `v8_coverage` that is one of the two reports or a directory that
   holds one. The run reads, and removes, only an inputs file or a directory
-  that is inside `CI_CD_UNIT_DIR` after symbolic links are resolved, and a
-  directory that holds no report; else the unit has no valid inputs.
+  inside `CI_CD_UNIT_DIR` that it reaches with no symbolic link, as for a
+  report, and a directory that holds no report; else the unit has no valid
+  inputs. The run makes each directory that it writes for a unit new: the
+  unit's directory before its command runs or its pass is restored, and the
+  directory from which it stores the pass. So what a unit or `list` leaves
+  at those places, a link too, has no effect.
 - `discovered` and `ignored` are lists of git pathspecs, taken from the
   directory of `.ci-cd.json`. Each may be empty. `discovered` names the files
   that a unit's inputs can name; `ignored` names the files that no unit reads.

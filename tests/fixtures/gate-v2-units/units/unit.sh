@@ -31,6 +31,16 @@
 #                      run there
 #   UNITS_LEFTOVER_STORE  the unit it names puts a directory that the run
 #                      cannot remove in $CI_CD_UNIT_DIR.store
+#   UNITS_LINK_REPORT  the unit it names leaves coverage.lcov as a symbolic
+#                      link to a file beside it
+#   UNITS_HARD_REPORT  the unit it names leaves coverage.lcov as a hard link
+#                      to junit.xml
+# The next three use the directory $UNITS_OUTSIDE, outside the run:
+#   UNITS_LINK_DIR     the unit it names moves its whole directory to
+#                      $UNITS_OUTSIDE/moved and leaves a symbolic link to it
+#   UNITS_LINK_STORE   the unit it names makes $CI_CD_UNIT_DIR.store with
+#                      junit.xml, a symbolic link to $UNITS_OUTSIDE/valuable,
+#                      and a file named extra
 set -eu
 marks=${UNITS_MARKS:-/dev/null}
 printf 'start %s %s\n' "$CI_CD_UNIT" "$CI_CD_UNIT_DIR" >>"$marks"
@@ -90,6 +100,20 @@ if [ "$CI_CD_UNIT" = "${UNITS_DIRTY:-}" ]; then : >dirty.txt; fi
 if [ "$CI_CD_UNIT" = "${UNITS_REPORT_DIRS:-}" ]; then
   rm -f "$CI_CD_UNIT_DIR/junit.xml" "$CI_CD_UNIT_DIR/coverage.lcov"
   mkdir "$CI_CD_UNIT_DIR/junit.xml" "$CI_CD_UNIT_DIR/coverage.lcov"
+fi
+if [ "$CI_CD_UNIT" = "${UNITS_LINK_REPORT:-}" ]; then
+  mv "$CI_CD_UNIT_DIR/coverage.lcov" "$CI_CD_UNIT_DIR/data.lcov"
+  ln -s data.lcov "$CI_CD_UNIT_DIR/coverage.lcov"
+fi
+if [ "$CI_CD_UNIT" = "${UNITS_HARD_REPORT:-}" ]; then ln -f "$CI_CD_UNIT_DIR/junit.xml" "$CI_CD_UNIT_DIR/coverage.lcov"; fi
+if [ "$CI_CD_UNIT" = "${UNITS_LINK_STORE:-}" ]; then
+  mkdir -p "$CI_CD_UNIT_DIR.store"
+  ln -s "${UNITS_OUTSIDE:?}/valuable" "$CI_CD_UNIT_DIR.store/junit.xml"
+  : >"$CI_CD_UNIT_DIR.store/extra"
+fi
+if [ "$CI_CD_UNIT" = "${UNITS_LINK_DIR:-}" ]; then
+  mv "$CI_CD_UNIT_DIR" "${UNITS_OUTSIDE:?}/moved"
+  ln -s "$UNITS_OUTSIDE/moved" "$CI_CD_UNIT_DIR"
 fi
 printf 'end %s\n' "$CI_CD_UNIT" >>"$marks"
 [ "$works" = pass ] && [ "$slow" = pass ]

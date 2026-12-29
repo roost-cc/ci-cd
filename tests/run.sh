@@ -4126,6 +4126,17 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     assert_not_contains 'running it once more' "$STAGES_DIR/units.out"
     assert_json "$RESULT" "r.stages[3].units.map((u) => u.status + ':' + u.reran).join(' ') === 'pass:false pass:false fail:false'"
   ) || exit 1
+  # A report reached through a symbolic link, or a hard link to the other
+  # report, is missing too: a link can break when the run removes other files
+  # of the unit or moves its reports into place.
+  for switch in UNITS_LINK_REPORT UNITS_HARD_REPORT; do
+    (
+      export "$switch=tests/c.test.sh"
+      units_gate --mode full
+      assert_code 1 "a unit that leaves a report as a link ($switch)"
+      assert_contains "$STAGES_DIR/units.out" 'ci-cd: unit tests/c.test.sh: its commands passed, and a report is missing: coverage.lcov'
+    ) || exit 1
+  done
 
   # The stage fails, and no unit starts, when list fails, prints no name or
   # prints a name twice, or when whole_tree names a unit that list did not print.
@@ -4421,6 +4432,52 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       chmod -R u+w "$UNITS_REPO/.git/ci-cd/gate"
       rm -rf "$UNITS_REPO"/.git/ci-cd/gate/*.replaced-*
     fi
+
+    # Each read, write and removal of a unit's files stays in the run's own
+    # directories, whatever a unit or list leaves there. UNITS_OUTSIDE is a
+    # directory outside the run.
+    UNITS_OUTSIDE="$STAGES_DIR/units-outside"
+    export UNITS_OUTSIDE
+    mkdir -p "$UNITS_OUTSIDE"
+    printf valuable >"$UNITS_OUTSIDE/valuable"
+    # A unit that moves its directory out of the run and leaves a link in its
+    # place has no report: it fails, and is not stored. Nothing behind the
+    # link goes.
+    (
+      export UNITS_LINK_DIR=tests/a.test.sh
+      (cd "$UNITS_REPO" && echo "# moved" >>units/list.sh)
+      git_commit "$UNITS_REPO" 'a change before a unit that moves its directory out of the run'
+      cached_gate 'a gate in which a moves its directory out of the run' 1
+      assert_started 'a gate in which a moves its directory out of the run' "$ALL"
+      assert_contains "$STAGES_DIR/units.out" \
+        'ci-cd: unit tests/a.test.sh: its commands passed, and a report is missing: junit.xml, coverage.lcov'
+      test -f "$UNITS_OUTSIDE/moved/inputs.json" && test -f "$UNITS_OUTSIDE/moved/junit.xml" ||
+        fail "the files behind the link must stay: $(ls -la "$UNITS_OUTSIDE/moved")"
+    ) || exit 1
+    rm -rf "$UNITS_OUTSIDE/moved"
+    # A unit that leaves its <dir>.store with a link to a file outside and an
+    # extra file: the run stores the two reports only, and writes nothing
+    # through the link. The next gate reuses the pass.
+    (
+      export UNITS_LINK_STORE=tests/a.test.sh
+      cached_gate 'a gate in which a leaves a link in its <dir>.store'
+      assert_started 'a gate in which a leaves a link in its <dir>.store' 'tests/a.test.sh '
+    ) || exit 1
+    test "$(cat "$UNITS_OUTSIDE/valuable")" = valuable || fail "the store must not write through a link"
+    cached_gate 'the gate after a link in <dir>.store'
+    assert_started 'the gate after a link in <dir>.store' ''
+    # A list that leaves a link to a directory outside at the place of a's
+    # directory: the restore makes a's directory new, and writes nothing
+    # outside.
+    printf valuable >"$UNITS_OUTSIDE/junit.xml"
+    (
+      export UNITS_LINK_UNIT=tests/a.test.sh
+      cached_gate "a gate whose list leaves a link at the place of a's directory"
+      assert_started "a gate whose list leaves a link at the place of a's directory" ''
+      test ! -L "$(unit_dir tests/a.test.sh)" && test -f "$(unit_dir tests/a.test.sh)/junit.xml" ||
+        fail "a's reports must be restored into a directory of the run's own"
+    ) || exit 1
+    test "$(cat "$UNITS_OUTSIDE/junit.xml")" = valuable || fail "the restore must not write through a link"
 
     # With the cache, list runs before setup. A list that fails fails the stage
     # before its first unit; setup, which no other stage needed, says so.
