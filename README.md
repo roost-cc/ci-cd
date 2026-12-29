@@ -499,8 +499,8 @@ failure, and every unit runs. A name that `list` prints that is not UTF-8
 fails the stage before its first unit. A unit of `whole_tree`, and a
 unit whose command left no valid inputs (no inputs file, one that the schema
 refuses, no valid V8 coverage, or no valid record of opened files), has the
-key of the whole tree instead,
-`{ "format": 3, "id", "tree" }`: it runs again after any commit. The run
+key of the whole tree instead, `{ "format": 3, "id", "tree" }`: it runs
+again after any commit. The run
 prints one line for a stage that has a unit with no valid inputs, with each
 such unit and why:
 
@@ -967,9 +967,9 @@ are each one path:
   beside `v8_coverage`, and a `recorder` that is not `true`. A stage that sets
   `recorder` counts each tracked symbolic link as common (see
   [Units in the cache](#units-in-the-cache)). How the run gets the record is
-  in [The recorder](#the-recorder).
-  The run removes the `v8_coverage` directory after it has read it, so `ci validate`
-  refuses a `v8_coverage` that is one of the two reports or a directory that
+  in [The recorder](#the-recorder). The run removes the `v8_coverage`
+  directory after it has read it, so `ci validate` refuses a `v8_coverage`
+  that is one of the two reports or a directory that
   holds one. The run reads, and removes, only an inputs file or a directory
   inside `CI_CD_UNIT_DIR` that it reaches with no symbolic link, as for a
   report, and a directory that holds no report; else the unit has no valid
@@ -1083,19 +1083,19 @@ config's `recorder` names the recorder's command line (see
 [`bpftrace`](https://github.com/bpftrace/bpftrace) on Linux. It records at the
 kernel function `security_file_open`, for the user id that the gate gives,
 and prints the cgroup number and the resolved path of each open. Its
-comments give the size of its buffer and why. Only root can load it, so the gate starts it through `sudo` (see "Install on
-a machine" below).
+comments give the size of its buffer and why. Only root can load it, so the
+gate starts it through `sudo` (see "Install on a machine" below).
 
 **When the recorder runs.** A run starts the recorder at most once, directly
 before the first unit that must run of a stage that sets `recorder`, in a run
 that uses the result cache. A run that reuses every unit starts none, and
 neither does a run with no cache: it stores nothing, so it needs no inputs.
 Before the recorder, the run starts one user scope that runs `true`
-(`canScope()` in `lib/scope.mjs`).
-Then it starts the recorder's command, with its own user id as one more word,
-no shell and no standard input, and waits up to 30 s for the `attached_probes`
-line. The recorder ends when the run ends, also after a signal: the run
-closes its end of the pipe, and the recorder's next write fails.
+(`canScope()` in `lib/scope.mjs`). Then it starts the recorder's command,
+with its own user id as one more word, no shell and no standard input, and
+waits up to 30 s for the `attached_probes` line. The recorder ends when the
+run ends, also after a signal: the run closes its end of the pipe, and the
+recorder's next write fails.
 
 While the run has a recorder, it starts each run of a unit's command in a
 systemd user scope of its own, a **unit scope**, named
