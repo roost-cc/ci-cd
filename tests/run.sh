@@ -5069,6 +5069,237 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
     node_gate 'an ignored change after a V8 result that is not a list' "printf '# more\n' >>README.md" \
       'tests/a.test.js:ran tests/b.test.js:ran'
   ) || exit 1
+
+  # With units.inputs.recorder, a unit's inputs are the files that its
+  # processes opened, from the record of opened files, together with the files
+  # of its inputs file. The recorder is tests/fixtures/recorder-tools/fake-recorder.mjs:
+  # each unit of gate-v2-units-recorder appends to FAKE_RECORD what a recorder
+  # would write for it (units/unit.sh), and the fake writes a pair for each new
+  # file below TMPDIR, where the gate makes its markers.
+  (
+    REC_DIR="$STAGES_DIR/recorder"
+    REC_REPO="$STAGES_DIR/units-recorder"
+    mkdir -p "$REC_DIR/tmp"
+    TMPDIR="$REC_DIR/tmp"
+    FAKE_RECORD="$REC_DIR/events"
+    export TMPDIR FAKE_RECORD
+    FAKE_RECORDER="$ROOT/tests/fixtures/recorder-tools/fake-recorder.mjs"
+    v2_repo units-recorder gate-v2-units-recorder
+    # The cases with the fake recorder need the scope numbers of user systemd.
+    # This is the check of lib/scope.mjs (canScope), with the same flags.
+    if systemd-run --user --scope --quiet --collect --expand-environment=no -- true 2>/dev/null; then
+      SCOPES=1
+    else
+      SCOPES=
+    fi
+    # Uses the deployment config $REC_DIR/$1.json, whose recorder is the JSON
+    # $2. Every config shares one cache.
+    use_recorder() {
+      deployment_config "$REC_DIR" "$1.json" "$REC_DIR/store"
+      node -e '
+        const fs = require("node:fs");
+        const c = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        c.recorder = JSON.parse(process.argv[2]);
+        fs.writeFileSync(process.argv[1], JSON.stringify(c));
+      ' "$REC_DIR/$1.json" "$2"
+      CI_CD_DEPLOYMENT_CONFIG="$REC_DIR/$1.json"
+      export CI_CD_DEPLOYMENT_CONFIG
+    }
+    # Commits the change that the shell command $2 makes in the repo, as $1,
+    # and runs a full gate that must pass, with each unit passed, and whose
+    # units must have the cache values $3, a then b. REC_OUT is its output.
+    rec_gate() {
+      (cd "$REC_REPO" && eval "$2")
+      git_commit "$REC_REPO" "$1"
+      rm -f "$FAKE_RECORD.log" "$FAKE_RECORD.units" "$FAKE_RECORD.failed"
+      covered 100 100
+      v2_gate units-recorder --mode full
+      REC_OUT="$STAGES_DIR/units-recorder.out"
+      assert_code 0 "the gate after $1"
+      assert_gate_schema "$RESULT"
+      assert_json "$RESULT" "r.verdict === 'pass' && r.stages[3].units.every((u) => u.status === 'pass')"
+      assert_json "$RESULT" "r.stages[3].units.map((u) => u.name + ':' + u.cache).join(' ') === '$3'"
+    }
+    # The number of lines of the fake recorder's log that start with $1.
+    rec_log() {
+      grep -c "^$1" "$FAKE_RECORD.log" 2>/dev/null || true
+    }
+    # The number of runs of a unit's command that ran in a scope of this run's own.
+    in_scopes() {
+      grep -cE '^tests/.* /.*/ci-cd-[0-9a-f]{12}-[0-9]+[.]scope$' "$FAKE_RECORD.units" 2>/dev/null || true
+    }
+    # The stored list of each unit's inputs, its files with a space between two, in order.
+    rec_lists() {
+      node -e '
+        const fs = require("node:fs"), path = require("node:path");
+        const dir = process.argv[1];
+        const lists = fs.readdirSync(dir).flatMap((id) =>
+          fs.readdirSync(path.join(dir, id)).map((name) => JSON.parse(fs.readFileSync(path.join(dir, id, name), "utf8")).files.join(" ")));
+        console.log(lists.sort().join(", "));
+      ' "$REC_DIR/store/units"
+    }
+    # Whether the fake recorder of this block still runs after the gate has ended.
+    no_fake_recorder() {
+      tries=0
+      while pgrep -f -- "$FAKE_RECORDER $FAKE_RECORD" >/dev/null; do
+        tries=$((tries + 1))
+        test "$tries" -lt 20 || fail "$1 left the recorder running"
+        sleep 0.1
+      done
+    }
+    NO_RECORD="ci-cd: stage unit: no record of opened files ("
+    AGAIN="): each unit is stored under the tree's key, and runs again after any commit"
+
+    # A run with no cache starts no recorder and no scope.
+    (
+      unset CI_CD_DEPLOYMENT_CONFIG
+      rec_gate 'the first commit, with no cache' 'true' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+      test ! -e "$FAKE_RECORD.log" || fail "a run with no cache must start no recorder"
+      test "$(in_scopes)" = 0 || fail "a run with no cache must start no scope: $(cat "$FAKE_RECORD.units")"
+    ) || exit 1
+
+    # With no record ("recorder": null), the verdict and each unit's status
+    # stay, each unit is stored under the tree's key, and one line says why.
+    # A change to tests/a.test.sh, which no unit opens and no inputs file
+    # names, then runs both units.
+    use_recorder none null
+    rec_gate 'a gate with no recorder' 'true' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+    assert_contains "$REC_OUT" "${NO_RECORD}the deployment config sets no recorder${AGAIN}"
+    test "$(grep -c '^ci-cd: stage unit: no ' "$REC_OUT")" = 1 || fail "a stage with no record must print one line: $(cat "$REC_OUT")"
+    test "$(in_scopes)" = 0 || fail "a run with no record must start no scope: $(cat "$FAKE_RECORD.units")"
+    rec_gate 'a change after a gate with no recorder' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+
+    # A machine that cannot start a user scope has no record either.
+    mkdir -p "$REC_DIR/no-scope-bin"
+    printf '#!/bin/sh\necho "Failed to connect to bus: No medium found" >&2\nexit 1\n' >"$REC_DIR/no-scope-bin/systemd-run"
+    chmod +x "$REC_DIR/no-scope-bin/systemd-run"
+    use_recorder fake "{\"command\": [\"node\", \"$FAKE_RECORDER\", \"$FAKE_RECORD\"]}"
+    (
+      PATH="$REC_DIR/no-scope-bin:$PATH"
+      rec_gate 'a gate that cannot start a scope' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+      assert_contains "$REC_OUT" "${NO_RECORD}a user scope cannot start: Failed to connect to bus: No medium found${AGAIN}"
+      test ! -e "$FAKE_RECORD.log" || fail "a gate that cannot start a scope must start no recorder"
+    ) || exit 1
+
+    # A recorder that ends before it records: the line holds its last line of
+    # standard error. A machine with no user systemd names the scope instead.
+    use_recorder failing '{"command": ["sh", "-c", "echo \"sudo: a password is required\" >&2; exit 1"]}'
+    rec_gate 'a gate whose recorder fails' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+    assert_contains "$REC_OUT" "$NO_RECORD"
+    if [ -n "$SCOPES" ]; then
+      assert_contains "$REC_OUT" "${NO_RECORD}the recorder ended before it was recording: sudo: a password is required${AGAIN}"
+    fi
+
+    if [ -n "$SCOPES" ]; then
+      use_recorder fake "{\"command\": [\"node\", \"$FAKE_RECORDER\", \"$FAKE_RECORD\"]}"
+      # The first gate with a record runs both units, each in a scope of its
+      # own, starts the recorder once and settles the record with two
+      # markers. Each unit's list holds the files that it opened and the file
+      # that its inputs file names.
+      rec_gate 'the first gate with a record' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+      test "$(rec_log start)" = 1 || fail "the gate must start the recorder once: $(cat "$FAKE_RECORD.log")"
+      test "$(rec_log 'marker .*/ci-cd-recorder-')" = 2 || fail "the gate must settle the record with two markers: $(cat "$FAKE_RECORD.log")"
+      test "$(in_scopes)" = 2 || fail "each unit must run in a scope of its own: $(cat "$FAKE_RECORD.units")"
+      if grep -q '^ci-cd: stage unit: no ' "$REC_OUT"; then fail "a gate with a record must print no line of missing inputs: $(cat "$REC_OUT")"; fi
+      test "$(rec_lists)" = 'data/a.txt data/shared.txt units/unit.sh, data/b.txt data/shared.txt units/unit.sh' ||
+        fail "each unit's list must hold its opened files and its inputs file's: $(rec_lists)"
+
+      # A gate that reuses every unit starts no recorder and no scope.
+      rec_gate 'a gate that reuses every unit' 'true' 'tests/a.test.sh:reused tests/b.test.sh:reused'
+      test ! -e "$FAKE_RECORD.log" || fail "a gate that reuses every unit must start no recorder"
+      test ! -e "$FAKE_RECORD.units" || fail "a gate that reuses every unit must run no unit"
+
+      # A change to a file that only a opened runs a and reuses b; a change to
+      # a file that only the inputs files name runs both.
+      rec_gate 'a change to data/a.txt' 'echo changed >>data/a.txt' 'tests/a.test.sh:ran tests/b.test.sh:reused'
+      rec_gate 'a change to data/shared.txt' 'echo changed >>data/shared.txt' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+
+      # A unit that runs twice has the inputs of its last run's scope: the
+      # first run of a also read data/b.txt, so a change to it would run a.
+      (
+        export FAKE_FAIL_ONCE=tests/a.test.sh
+        rec_gate 'a change that a runs twice for' 'echo changed >>data/a.txt' 'tests/a.test.sh:ran tests/b.test.sh:reused'
+        assert_json "$RESULT" "r.stages[3].units[0].reran === true"
+      ) || exit 1
+      rec_gate 'a change to data/b.txt' 'echo changed >>data/b.txt' 'tests/a.test.sh:reused tests/b.test.sh:ran'
+
+      # A unit whose scope gave no number has no valid inputs, for that unit
+      # alone: a change that only b's run reads after that runs b, and reuses a.
+      mkdir -p "$REC_DIR/numberless-bin"
+      printf '#!/bin/sh\nif [ "${CI_CD_UNIT:-}" = tests/b.test.sh ]; then exec 3>&-; fi\nexec %s "$@"\n' \
+        "$(command -v systemd-run)" >"$REC_DIR/numberless-bin/systemd-run"
+      chmod +x "$REC_DIR/numberless-bin/systemd-run"
+      (
+        PATH="$REC_DIR/numberless-bin:$PATH"
+        rec_gate 'a gate in which b gets no number' 'echo changed >>data/shared.txt' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+        assert_contains "$REC_OUT" \
+          "ci-cd: stage unit: no valid inputs from the unit tests/b.test.sh (its scope gave no number): each one is stored under the tree's key, and runs again after any commit"
+      ) || exit 1
+      rec_gate 'a change after b got no number' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:reused tests/b.test.sh:ran'
+
+      # A record that becomes incomplete during the run (the recorder lost an
+      # open) keeps the verdict, and each unit runs again after any commit.
+      use_recorder losing "{\"command\": [\"node\", \"$FAKE_RECORDER\", \"$FAKE_RECORD\", \"--lose-after-first\"]}"
+      rec_gate 'a gate whose recorder loses an open' 'echo changed >>data/shared.txt' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+      assert_contains "$REC_OUT" "${NO_RECORD}the recorder lost opens${AGAIN}"
+      use_recorder fake "{\"command\": [\"node\", \"$FAKE_RECORDER\", \"$FAKE_RECORD\"]}"
+      rec_gate 'a change after a lost open' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+
+      # At the end of the stage, no process that a unit left in its scope
+      # still runs, also one in a session of its own, and no recorder is left.
+      (
+        export FAKE_LEAVE=tests/a.test.sh
+        rec_gate 'a gate whose unit leaves a process' 'echo changed >>data/a.txt' 'tests/a.test.sh:ran tests/b.test.sh:reused'
+        left=$(sed -n 's/^pid //p' "$FAKE_RECORD.units")
+        test -n "$left" || fail "the unit must leave a process: $(cat "$FAKE_RECORD.units")"
+        if kill -0 "$left" 2>/dev/null; then
+          kill -KILL "$left"
+          fail "the stage must stop the process that its unit left"
+        fi
+        no_fake_recorder 'a gate whose unit leaves a process'
+      ) || exit 1
+
+      # A signal that stops the run ends the process that a unit left in its
+      # scope, and the recorder.
+      (
+        export FAKE_LEAVE=tests/a.test.sh FAKE_HANG=tests/a.test.sh
+        echo changed >>"$REC_REPO/data/a.txt"
+        git_commit "$REC_REPO" 'a change before a signal'
+        rm -f "$FAKE_RECORD.units"
+        "$ROOT/bin/ci" gate --mode full --working-directory "$REC_REPO" >|"$REC_DIR/signal.out" 2>&1 &
+        gate_pid=$!
+        tries=0
+        until grep -q '^pid ' "$FAKE_RECORD.units" 2>/dev/null; do
+          tries=$((tries + 1))
+          if [ "$tries" -ge 100 ]; then
+            kill -KILL "$gate_pid" 2>/dev/null || true
+            fail "the unit did not leave its process: $(cat "$REC_DIR/signal.out")"
+          fi
+          sleep 0.1
+        done
+        kill -TERM "$gate_pid"
+        set +e
+        wait "$gate_pid"
+        code=$?
+        set -e
+        test "$code" -eq 143 || fail "the gate stopped by SIGTERM must exit 143, got $code: $(cat "$REC_DIR/signal.out")"
+        left=$(sed -n 's/^pid //p' "$FAKE_RECORD.units")
+        if kill -0 "$left" 2>/dev/null; then
+          kill -KILL "$left"
+          fail "a signal must stop the process that a unit left in its scope"
+        fi
+        no_fake_recorder 'a gate stopped by a signal'
+      ) || exit 1
+
+      # A stage that does not set recorder starts no recorder and no scope.
+      rec_gate 'a stage without recorder' 'node -e "
+        const fs = require(\"node:fs\"); const c = JSON.parse(fs.readFileSync(\".ci-cd.json\", \"utf8\"));
+        delete c.stages.unit.units.inputs.recorder; fs.writeFileSync(\".ci-cd.json\", JSON.stringify(c, null, 2))"' \
+        'tests/a.test.sh:ran tests/b.test.sh:ran'
+      test ! -e "$FAKE_RECORD.log" || fail "a stage without recorder must start no recorder"
+      test "$(in_scopes)" = 0 || fail "a stage without recorder must start no scope: $(cat "$FAKE_RECORD.units")"
+    fi
+  ) || exit 1
 ) || exit 1
 
 printf 'test: provider-agnostic guards\n'

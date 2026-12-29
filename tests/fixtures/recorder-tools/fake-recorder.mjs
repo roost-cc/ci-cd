@@ -2,7 +2,8 @@
 // writes the lines of a recorder (README "The recorder") on standard output:
 //
 // 1. the attached_probes line, at its start;
-// 2. each line that a unit appends to the events file (its first argument),
+// 2. each line that a unit appends to the events file (its first argument)
+//    after the fake started,
 //    as the unit wrote it: tests/fixtures/gate-v2-units-recorder/units/unit.sh
 //    appends a pair for each file that it reads, with its own cgroup number;
 // 3. a pair for each new file below TMPDIR, with the number 0: the gate makes
@@ -45,7 +46,14 @@ function filesBelow(dir, into = []) {
 }
 
 const seen = new Set(filesBelow(top));
-let offset = 0;
+// The lines that an earlier run appended are not this run's opens.
+let offset = (() => {
+  try {
+    return statSync(events).size;
+  } catch {
+    return 0;
+  }
+})();
 let partial = '';
 let copied = 0;
 
