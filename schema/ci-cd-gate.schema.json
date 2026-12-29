@@ -73,12 +73,16 @@
   },
   "$defs": {
     "contradicted": {
-      "description": "a contradicted pass holds its stage, its key, and the environment and finished of the run that stored it",
+      "description": "a contradicted pass holds its stage, its unit, its key, and the environment and finished of the run that stored it",
       "type": "object",
       "required": ["stage", "key", "environment", "finished"],
       "additionalProperties": false,
       "properties": {
         "stage": { "$ref": "#/$defs/stage-name" },
+        "unit": {
+          "title": "The unit of a test stage with units whose failure contradicted its pass; null for a whole stage. Not required: a ci-cd from before units writes none.",
+          "anyOf": [{ "$ref": "#/$defs/unit/properties/name" }, { "type": "null" }]
+        },
         "key": { "$ref": "#/$defs/cache-key" },
         "environment": { "$ref": "#/$defs/from/properties/environment" },
         "finished": { "$ref": "#/$defs/time" }
@@ -113,7 +117,7 @@
     },
     "test-stage-name": { "enum": ["unit", "integration", "e2e"] },
     "stage": {
-      "description": "a stage holds name, status, reason, seconds, exit_code and reran; cache, saved_seconds and from are not required: a ci-cd from before the result cache writes none of them",
+      "description": "a stage holds name, status, reason, seconds, exit_code and reran; cache, saved_seconds and from are not required: a ci-cd from before the result cache writes none of them; nor is units, which a ci-cd from before units does not write",
       "type": "object",
       "required": ["name", "status", "reason", "seconds", "exit_code", "reran"],
       "additionalProperties": false,
@@ -128,11 +132,11 @@
           "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
         },
         "seconds": {
-          "title": "How long the stage ran; null when it did not run.",
+          "title": "How long the stage ran; null when it did not run, and for a stage with units whose every unit was reused.",
           "anyOf": [{ "type": "number", "minimum": 0 }, { "type": "null" }]
         },
         "exit_code": {
-          "title": "The exit code the stage's commands, or its built-in check, ended with; null when none did.",
+          "title": "The exit code the stage's commands, or its built-in check, ended with; null when none did, as for a stage with units whose every unit was reused, or that an error stopped before each unit had its verdict and no unit failed.",
           "anyOf": [{ "type": "integer" }, { "type": "null" }]
         },
         "reran": {
@@ -140,17 +144,48 @@
           "type": "boolean"
         },
         "cache": {
-          "title": "reused: the stage did not run, and its stored pass counts. ran: a stage that the cache stores ran. null: a stage that is never stored, or that did not run.",
+          "title": "reused: the stage did not run, and its stored pass counts; for a stage with units, every unit was reused. ran: a stage that the cache stores ran. null: a stage that is never stored, or that did not run.",
           "anyOf": [{ "enum": ["reused", "ran"] }, { "type": "null" }]
         },
         "saved_seconds": {
-          "title": "A reused stage: the seconds of the run that stored it. null otherwise.",
+          "title": "A reused stage: the seconds of the run that stored it. A stage with units: the sum over its reused units, null when none was reused. null otherwise.",
           "$ref": "#/$defs/stage/properties/seconds"
         },
         "from": {
-          "title": "A reused stage: the run that stored it. null otherwise.",
+          "title": "A reused stage: the run that stored it. null otherwise, and for a stage with units.",
           "anyOf": [{ "$ref": "#/$defs/from" }, { "type": "null" }]
+        },
+        "units": {
+          "title": "A test stage with units: each unit that its list named, in the list's order; empty when the stage failed before it had the list; null when the stage did not start. null for any other stage. Not required: a ci-cd from before units writes none.",
+          "anyOf": [{ "type": "array", "items": { "$ref": "#/$defs/unit" } }, { "type": "null" }]
         }
+      }
+    },
+    "unit": {
+      "description": "a unit holds name, status, cache, seconds, saved_seconds and reran",
+      "type": "object",
+      "required": ["name", "status", "cache", "seconds", "saved_seconds", "reran"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "title": "The unit's name, a line of the unit list's output.", "type": "string", "minLength": 1 },
+        "status": {
+          "title": "pass: the unit passed, or its stored pass counts. fail: it failed, or it did not run because the run ended first.",
+          "enum": ["pass", "fail"]
+        },
+        "cache": {
+          "title": "reused: the unit did not run, and its stored pass counts. ran: the unit's command ran. null: the unit did not start, because the stage ended first.",
+          "anyOf": [{ "enum": ["reused", "ran"] }, { "type": "null" }]
+        },
+        "seconds": {
+          "title": "How long the unit's command ran, both runs together when it ran twice; 0 for a unit that did not run.",
+          "type": "number",
+          "minimum": 0
+        },
+        "saved_seconds": {
+          "title": "A reused unit: the seconds of the run that stored it. null otherwise.",
+          "$ref": "#/$defs/stage/properties/seconds"
+        },
+        "reran": { "title": "Whether the unit failed and ran a second time.", "type": "boolean" }
       }
     },
     "from": {

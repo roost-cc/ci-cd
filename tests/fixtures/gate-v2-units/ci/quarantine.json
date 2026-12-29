@@ -1,0 +1,1 @@
+{ "version": 1, "tests": [{ "id": "tests/b.test.sh::slow network", "bug": "BUG-12" }] }

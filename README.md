@@ -173,11 +173,15 @@ Every v1 key keeps its meaning, with these changes:
   error, and so is `skip_if_missing`. `setup` also names
   its `lockfiles`, the files whose change makes the fast check run it. The test
   stages `unit`, `integration` and `e2e` also name their `reports`: `junit`
-  and `coverage`, paths relative to the stage's working directory. Each is a
+  and `coverage`, paths relative to the stage's working directory, or, for a
+  stage with `units`, one path each inside the unit's `CI_CD_UNIT_DIR` (see
+  [Units](#units)). Each is a
   path, or a list of paths for a stage that runs more than one test runner; a
   list is not empty and holds no empty or repeated path. All test stages write
   one coverage format, LCOV (`.lcov`, `.info`) or Cobertura (`.xml`), also
-  each item of a list.
+  each item of a list. A test stage may declare `units` in place of
+  `commands` and `helpers`: the gate then runs one command for each unit (see
+  [Units](#units)).
 - `coverage` and `vulns` are built in: they take settings, not commands.
   `coverage` sets `changed_lines` and `floor` (percentages, 0 to 100) and
   `exclude` (globs, may be empty). The `exclude` globs match a file's path
@@ -317,9 +321,11 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   tree: once a stage, `setup` too, changes the checkout, no later stage is
   reused or stored in that run.
 - **`setup`** is never stored. It runs directly before the first stored stage
-  that must run. In a forced run, and in a run that does not use the cache,
-  every stored stage must run, so `setup` always runs. When every stored stage is
-  reused or skipped, `setup` does not run: its status is `skip`, with the reason
+  that must run, or before the first unit that must run (see
+  [Units in the cache](#units-in-the-cache)). In a forced run, and in a run
+  that does not use the cache, every stored stage must run, so `setup` always
+  runs. When every stored stage is reused or skipped, `setup` does not run: its
+  status is `skip`, with the reason
   `no stored stage had to run: each one was reused or skipped`. The fast
   mode's own rule (no lockfile changed) is asked first.
 - **`coverage` and `vulns`** are never stored. Each one runs in every full-mode
@@ -336,13 +342,18 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   quarantine list and the deployment config: when the checkout changed in
   between, the cache is off for the run. Before each stored stage starts and
   before each write, the run checks again that the checkout is clean and at
-  the key's tree; once it is not, the run stores nothing more.
+  the key's tree; once it is not, the run stores nothing more. In a stage with
+  units, it checks again before each unit's lookup, before each unit's list
+  and pass are written, and before each contradicted pass is removed.
 - **No config.** Without `CI_CD_DEPLOYMENT_CONFIG`, every stage runs, and the
   run prints one line that says that no cache is configured.
 - **A cache that fails** never changes the verdict. A read or a restore that
   fails counts as no entry, and the stage runs; so does an `entry.json` that
   its schema refuses or that is no pass of its key: its tree, stage, mode,
-  target or platform gives another key, its stage is never stored, its
+  target or platform gives another key, it is a unit's pass where the run
+  looks up a whole stage, it is a unit's pass whose unit, stage, mode, target
+  or platform (and for the key of the tree, its tree) is not that of the unit
+  that the run looks up, its stage is never stored, its
   `finished` is no real time, it has no exit code, a `lint` or `typecheck`
   pass did not exit 0, a test stage's pass that did not exit 0 has no
   quarantined test, it lists a flake of a stage that did not run again, or it
@@ -378,7 +389,8 @@ command, a git hook, a CI job, and every clone and worktree on the machine.
   key's tree: the run keeps the entry, and the line ends in
   `the stored pass is kept: the checkout changed during the run`. When the
   removal fails, the line ends in `the stored pass could not be removed`, and
-  `contradicted` does not list the stage.
+  `contradicted` does not list the stage. For a unit of a stage with units,
+  see step 4 of [Units in the cache](#units-in-the-cache).
 
 An entry is the directory `<location>/results/<key>/`: `entry.json`, with the
 stage, the key's parts, the commit and host name of the run that stored it,
@@ -392,6 +404,165 @@ stays. The line of a removed pass names the pass that the removal took. The sche
 [`schema/ci-cd-cache.schema.json`](schema/ci-cd-cache.schema.json). A
 coverage report must name the repo's files by a path relative to the repo, so
 that another checkout can use it.
+
+#### Units in the cache
+
+A test stage with [units](#units) has no entry of its own: the cache stores a
+pass for each unit, and a unit runs again only when a commit changes a file
+that the unit reads. Each tracked file of the tree is in exactly one of three
+classes, for each stage with units:
+
+1. **Common:** an input of every unit of the stage. The class holds
+   `.ci-cd.json`, the quarantine list, the files of `setup.lockfiles`, each
+   tracked file outside the directory of `.ci-cd.json`, and each tracked file
+   that matches neither `discovered` nor `ignored`.
+2. **Discovered:** a file that matches `units.discovered`. It is an input of a
+   unit only when the unit's inputs name it. List here the kinds of file that
+   the units' inputs can see, for example `**/*.js` for V8 coverage.
+3. **Ignored:** a file that matches `units.ignored` and not
+   `units.discovered`. It is an input of a unit only when the unit's inputs
+   name it. List here the files that no unit reads, for example `**/*.md`.
+
+The names of the discovered files, without their content, are a common input
+too. So a commit that adds, deletes or renames a discovered file runs every
+unit: a unit that lists a directory and loads what it finds may read the new
+file, which no stored inputs name. A file that a unit reads and its inputs
+cannot see, such as a file read inside a container or a generated file that
+git ignores, must stay common: keep its sources out of `discovered`. A unit
+that reads discovered files as data, such as a test that scans the source
+files, goes in `units.whole_tree`.
+
+**The inputs file.** `units.inputs.file` names a JSON file inside
+`CI_CD_UNIT_DIR` that the unit's command writes. Its schema is
+[`schema/ci-cd-inputs.schema.json`](schema/ci-cd-inputs.schema.json):
+
+```json
+{ "schema": "ci-cd-inputs/v1", "files": ["lib/a.js", "/abs/path/to/repo/lib/b.js"] }
+```
+
+A path is absolute, or taken from the directory of `.ci-cd.json`; both name
+the same file. The run keeps each path that git tracks in the tree, once, and
+drops the others. Git keeps a symbolic link as the name of its target, so for
+a path that goes through a link the run also keeps each tracked link on the
+way and the tracked file that the path reaches. It does the same for the
+config, the quarantine list and the lockfiles, which are common. A dependency under `node_modules` is covered by the
+lockfiles, which are common.
+
+**V8 coverage.** `units.inputs.v8_coverage` names a directory inside
+`CI_CD_UNIT_DIR` where Node writes its V8 coverage: the unit's command sets
+[`NODE_V8_COVERAGE`](https://nodejs.org/api/cli.html#node_v8_coveragedir) to
+it, and each process of the unit, a child process too, writes one JSON file
+there. The run makes the list of inputs itself: from each file it takes each
+`result[].url` that is a `file:` URL, the scripts that the process loaded, and
+then it keeps the paths that git tracks, as for an inputs file. A URL such as
+`node:fs` names no file. A directory that is missing or empty, or a file in it
+that is not V8 coverage, gives no valid inputs. The run reads the directory,
+and then removes it, only when it stores the unit's pass (step 3 "Store"
+below). In every other case the directory stays in the unit's directory in the
+run's reports: with no cache, for a unit that failed or that is in
+`whole_tree`, for the first run of a unit that ran again (`<hash>.first`),
+after a failed `setup`, and when the checkout changed during the run. A
+command for one `node --test` file that writes both reports:
+
+```sh
+NODE_V8_COVERAGE="$CI_CD_UNIT_DIR/v8" node --test --experimental-test-coverage \
+  --test-reporter=junit --test-reporter-destination="$CI_CD_UNIT_DIR/junit.xml" \
+  --test-reporter=lcov --test-reporter-destination="$CI_CD_UNIT_DIR/coverage.lcov" \
+  "$CI_CD_UNIT"
+```
+
+**The key.** Each unit has an id: the SHA-256 of the JSON text of
+`{ "format": 3, "project", "stage", "unit", "mode", "target", "platform" }`,
+with `project` from `.ci-cd.json`. The common hash is the SHA-256 of the JSON
+text of the common files, each with its mode and git's hash of its content
+(so a change of the executable bit alone counts), and of the
+names of the discovered files, both in path order. A unit's key is the SHA-256
+of the JSON text of `{ "format": 3, "id", "list", "common", "files" }`, where
+`list` is the file name of the list of the unit's inputs (see "The lists"), and
+`files` holds each path of the unit's inputs with its mode and git's hash of
+its content in this tree, or `null` when the tree has no such file. When a
+path of the tree is not UTF-8, the run uses no unit cache: it is a cache
+failure, and every unit runs. A name that `list` prints that is not UTF-8
+fails the stage before its first unit. A unit of `whole_tree`, and a
+unit whose command left no valid inputs (no inputs file, one that the schema
+refuses, or no valid V8 coverage), has the key of the whole tree instead,
+`{ "format": 3, "id", "tree" }`: it runs again after any commit. The run
+prints one line for a stage that has a unit with no valid inputs, with each
+such unit and why:
+
+```text
+ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (it wrote no inputs file): each one is stored under the tree's key, and runs again after any commit
+```
+
+**The lists.** The inputs are known only after a unit ran. So the cache keeps
+each list of inputs that a unit's runs produced, as the file
+`<location>/units/<unit id>/<name>.json`, in the `ci-cd-inputs/v1` form with
+paths from the directory of `.ci-cd.json`. The name is 64 random hex digits,
+and a list keeps it while it is there. A list is read only from a regular file
+in the cache: a file with the name of a list that is a symbolic link, a named
+pipe or another kind of file, that the run may not read, or that is no valid
+list is a failure of the cache, and the run removes it; so it does with the
+directory of a unit's lists that it cannot read. Since the name is part of the
+key, the passes under the key of a removed list are never found again, also
+when a later run writes the same list: it gets a new name.
+
+1. **Lookup.** Before any unit of the stage runs, the run looks up each unit.
+   For each list of the unit, the most recently used first, it makes the key
+   from this tree's hashes and reads that entry; then it reads the entry of
+   the tree's key. The first entry that it finds is the unit's pass. The
+   unit's reports are restored into its directory, where its command would
+   write them, and the run marks the entry and the list as used. A forced run
+   looks up nothing.
+2. **Setup.** When a unit must run and `setup` still waits (see
+   [Units](#units), step 1), `setup` runs after the lookup and before the
+   stage starts its first unit; its time is not in the stage's `seconds`.
+   When every unit and every stored stage is reused or skipped, a waiting
+   `setup` does not run. So while `setup` waits, `list` and the checks of the
+   stage's tools run before it; when `setup` is skipped, they run with no
+   `setup` at all. Only when `setup` has run already do they come after it.
+   So they must not need what `setup` makes, such as `node_modules`. When
+   they fail while `setup` waits, the stage fails before its first unit, and a
+   `setup` that no other stage needed is skipped with the reason
+   `no stored stage had to run: <stage> failed before its first unit, and each other one was reused or skipped`.
+3. **Store.** After the units ran, the run stores the pass of each unit that
+   ran and passed, with its two reports: it reads the unit's inputs, from its
+   inputs file or from its V8 coverage directory, which it then removes (a
+   removal that fails is a failure of the cache), writes the list if it is
+   new, and stores the pass under the key. Its `entry.json` holds `unit`, the
+   unit's name. A unit that left no valid inputs is stored under the tree's
+   key, and the run removes each list of the unit: its latest run decides, so
+   no pass of an earlier run is found by a list after a commit. As for a
+   stage, nothing is stored after a failed `setup`, and
+   nothing when the checkout changed during the run; the run prints one line
+   that says why.
+4. **A forced run** looks up no unit: it starts every unit's command and
+   stores each pass, as any run does. When a unit fails (a unit that gets a
+   second run in the full mode fails when that run fails), the run removes
+   the pass under each of the unit's keys for this tree. A unit can hold a
+   pass under the tree's key and under the key of each list of its inputs.
+   So the next run of the tree runs the unit. For each pass that it removes,
+   the run adds an item to `gate.json` `contradicted` and prints one line,
+   `ci-cd: unit <name> of stage <stage>: failed against a stored pass from <host> at <time>; the stored pass is removed`.
+   This line is where a unit whose inputs miss a file shows itself. Unlike a
+   stage, a unit that fails after `setup` failed in the same run contradicts
+   nothing: every unit may then fail for that reason alone. When the checkout
+   changed during the run, and when the removal fails, the run keeps the pass
+   and ends the line as it does for a stage.
+5. **Removal.** A run that stored an entry also removes each list that no run
+   used for `cache.keep_days` days, and the directory of a unit that is then
+   empty.
+
+In `gate.json`, a reused unit has `cache: "reused"`, `seconds` 0 and
+`saved_seconds`, the seconds of the run that stored it. The stage's `cache` is
+`reused` when every unit was reused and `ran` otherwise, its `saved_seconds`
+is the sum over the reused units (`null` when none was reused), and its `from`
+is `null`. When every unit was reused, its `seconds` and `exit_code` are
+`null`, as for a reused stage, and the run prints
+`ci-cd: stage <stage>: pass: every unit was reused`. When the fast mode stops
+at the `setup` that runs before the first unit, the stage did not start: its
+`status` is `not_run` and its `units` is `null`. For each stage with units,
+the run starts `git ls-tree -r` at most once and `git ls-files` at most twice,
+whatever the number of units.
 
 #### The run log
 
@@ -436,8 +607,24 @@ A record has the schema
   "verdict": "pass",
   "cache": { "status": "on", "reason": null },
   "stages": [
-    { "name": "setup", "status": "skip", "cache": null, "seconds": null, "saved_seconds": null },
-    { "name": "unit", "status": "pass", "cache": "reused", "seconds": null, "saved_seconds": 41.2 }
+    {
+      "name": "setup",
+      "status": "pass",
+      "cache": null,
+      "seconds": 3.1,
+      "saved_seconds": null,
+      "units_ran": null,
+      "units_reused": null
+    },
+    {
+      "name": "unit",
+      "status": "pass",
+      "cache": "ran",
+      "seconds": 2.4,
+      "saved_seconds": 41.2,
+      "units_ran": 1,
+      "units_reused": 23
+    }
   ]
 }
 ```
@@ -449,6 +636,12 @@ A record has the schema
   top-level `cache` of `gate.json`: `tree` is `null` when the cache is `off`.
 - `stages` lists the stages of the mode, in order, each with the `name`,
   `status`, `cache`, `seconds` and `saved_seconds` of `gate.json`.
+- `units_ran` and `units_reused` of a stage that `.ci-cd.json` declares with
+  units are how many of its `units` in `gate.json` have `cache: "ran"` and
+  `cache: "reused"`. A unit that did not start has `cache: null` and counts
+  in neither; a stage that did not start, whose `units` is `null`, counts 0
+  and 0. Both are `null` for a stage without units. A record that a `ci-cd`
+  from before units wrote has neither field, and its schema still accepts it.
 
 `bin/ci stats` totals the run log; see [Commands](#commands).
 
@@ -472,6 +665,8 @@ this run, and fails when there is none. It runs `diff-cover` each time with
 2. The total: `--compare-branch=4b825dc642cb6eb9a060e54bf8d69288fbee4904`
    (git's empty tree) and `--diff-range-notation=..`.
 3. The total again for each report on its own, also when there is only one.
+   The reports of the units of one stage count as one report here (see
+   [Units](#units)).
 
 Each figure is lines covered over lines counted, times 100, from
 `total_num_lines` and `total_num_violations` of the JSON report. The
@@ -503,7 +698,10 @@ testcases of all the stage's JUnit reports; a run that leaves out one of them
 gives no testcases, so it records no flake. Before the stage runs, `gate`
 deletes the report files the stage declares, so a report from an earlier run
 never counts. A test stage whose commands pass but whose report is missing
-fails. A failed test stage keeps the reports it wrote.
+fails. A failed test stage keeps the reports it wrote. A stage with `units`
+collects no `<stage>/junit.xml`: each unit's reports stay in its own
+directory, `<stage>/units/<hash>/`, its `CI_CD_UNIT_DIR` (see
+[Units](#units)).
 
 The reports directory is `$CI_ARTIFACTS_DIR/gate` when `CI_ARTIFACTS_DIR` is
 set, else `<git-common-dir>/ci-cd/gate/<commit>/`, beside the check records.
@@ -550,7 +748,8 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
       "reran": false,
       "cache": "ran",
       "saved_seconds": null,
-      "from": null
+      "from": null,
+      "units": null
     }
   ],
   "flakes": [],
@@ -582,8 +781,14 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   [The result cache](#the-result-cache)). A reused stage has `seconds` and
   `exit_code` `null`, `saved_seconds`, the seconds of the run that stored it,
   and `from`, that run's `{ "environment", "commit", "finished" }`: its host
-  name, the commit it ran on and when it stored the pass. For any other stage
+  name, the commit it ran on and when it stored the pass. A stage with units
+  is `reused` when every unit was reused, with `seconds` and `exit_code`
+  `null` and `from` `null`; its `saved_seconds` is the sum over its reused
+  units, also when its `cache` is `ran` (see
+  [Units in the cache](#units-in-the-cache)). For any other stage
   `saved_seconds` and `from` are `null`.
+- A test stage with units lists them in `units`; any other stage, and a stage
+  with units that did not start, has `units: null`. See [Units](#units).
 - The top-level `cache` is `{ "status", "reason", "tree", "environment" }`.
   `status` is `on` when the run used the cache, `off` when it did not (no
   deployment config, or a checkout that is not clean), and `failed` when the
@@ -594,11 +799,12 @@ Its schema is [`schema/ci-cd-gate.schema.json`](schema/ci-cd-gate.schema.json):
   when it is set, else `hook` when pre-commit started it (pre-commit sets
   `PRE_COMMIT`; any value, also an empty one, counts), else `command`. A
   `gate` or `check` with an empty `CI_CD_ENTRY_POINT` fails before any stage.
-- `contradicted` lists, in a forced run, each stored pass that a stage's
-  failure contradicted and that the run removed:
-  `{ "stage", "key", "environment", "finished" }`, with the entry's key and
-  the host name and time of the run that stored it. It is `[]` in any other
-  run.
+- `contradicted` lists, in a forced run, each stored pass that the failure of
+  a stage or of a unit contradicted and that the run removed:
+  `{ "stage", "unit", "key", "environment", "finished" }`, with the unit's
+  name (`null` for a stage), the entry's key and the host name and time of
+  the run that stored it. It is `[]` in any other run. The schema still
+  accepts an item without `unit`, which a `ci-cd` from before units writes.
 - Every property is always present, `null` when it does not apply. The schema
   still accepts a `gate.json` without the top-level `cache`, `entry_point` and
   `contradicted`
@@ -649,7 +855,9 @@ opens no bug.
   fails in another way gets no rerun: for example, its commands pass but a
   report is missing, or a required tool or environment variable is missing.
   The first run's JUnit report stays as `<stage>/junit.first.xml`, or as
-  `<stage>/junit-<n>.first.xml` for item `n` of a list. Each test that
+  `<stage>/junit-<n>.first.xml` for item `n` of a list; a unit that runs
+  again keeps its first run's whole directory as `<stage>/units/<hash>.first/`
+  (see [Units](#units)). Each test that
   failed in the first run and passed in the rerun is a flake: it goes in
   `gate.json` `flakes` with its stage. When two testcases share one test ID,
   the ID is no flake while one of them still fails in the rerun. A quarantined test is never a flake,
@@ -676,6 +884,142 @@ checks it against
 
 A missing or invalid list fails the run before any stage starts, with the
 schema's message, and the run writes no `gate.json`.
+
+### Units
+
+A test stage (`unit`, `integration`, `e2e`) may declare `units` in place of
+`commands` and `helpers`. The gate then runs the stage as one command for each
+unit, for example one for each test file, several at the same time. Each unit
+has its own reports. A stage with `units` sets every key of `units`, sets no
+`commands` and no `helpers`, and its `reports.junit` and `reports.coverage`
+are each one path:
+
+```json
+"unit": {
+  "required_tools": ["node", "git"],
+  "units": {
+    "list": "git ls-files -- 'tests/*.test.js'",
+    "command": "sh tests/run-unit.sh",
+    "concurrency": 8,
+    "inputs": { "v8_coverage": "v8" },
+    "discovered": ["**/*.js"],
+    "ignored": ["**/*.md"],
+    "whole_tree": ["tests/sources.test.js"]
+  },
+  "reports": { "junit": "junit.xml", "coverage": "coverage.lcov" }
+}
+```
+
+- `list` is a shell command. The gate runs it in the stage's working
+  directory. Each line of its output that is not empty names one unit. The
+  stage fails, and no unit runs, when `list` exits non-zero, prints no name or
+  prints a name twice.
+- `command` is the shell command of one unit. The gate runs it in the stage's
+  working directory, once for each unit, with two more variables:
+  `CI_CD_UNIT`, the unit's name, and `CI_CD_UNIT_DIR`, a new, empty directory
+  for this unit. The unit passes when the command exits 0 and leaves both
+  reports, or when the rules of a test stage pass it with both reports (step
+  4 below): for example, when only quarantined tests fail.
+- `concurrency` is how many units run at the same time, a whole number above 0.
+- `reports` names the unit's JUnit report and coverage report, as paths inside
+  `CI_CD_UNIT_DIR`. `ci validate` refuses an absolute path and a path with a
+  `.` or `..` segment, here and in `inputs`, and a `junit` and a `coverage`
+  that name the same path. When the unit has run, each report must be a
+  regular file of its own inside `CI_CD_UNIT_DIR` (no hard link to the other
+  report), reached with no symbolic link: neither `CI_CD_UNIT_DIR` nor a
+  directory above it in the run's reports, nor a part of the report's path, may
+  be a link. Else the report is missing. A link could break when the run
+  removes other files of the unit or moves its reports into place.
+- `inputs` says where the unit's command leaves the files that the unit read,
+  inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
+  `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).
+  The run removes that directory after it has read it, so `ci validate`
+  refuses a `v8_coverage` that is one of the two reports or a directory that
+  holds one. The run reads, and removes, only an inputs file or a directory
+  inside `CI_CD_UNIT_DIR` that it reaches with no symbolic link, as for a
+  report, and a directory that holds no report; else the unit has no valid
+  inputs. The run makes each directory that it writes for a unit new: the
+  unit's directory before its command runs or its pass is restored, and the
+  directory from which it stores the pass. So what a unit or `list` leaves
+  at those places, a link too, has no effect.
+- `discovered` and `ignored` are lists of git pathspecs, taken from the
+  directory of `.ci-cd.json`. Each may be empty. `discovered` names the files
+  that a unit's inputs can name; `ignored` names the files that no unit reads.
+  Each one is a glob inside that directory: `ci validate` refuses pathspec
+  magic (a leading `:`), a leading `/` and a `..` segment. A file outside the
+  directory stays common, whatever the lists match.
+- `whole_tree` lists the units whose inputs are the whole tree, for example a
+  test that reads the source files as data. It may be empty. The stage fails,
+  and no unit runs, when it names a unit that `list` did not print.
+
+With a deployment config, the result cache stores a pass for each unit and
+reuses it, by `inputs`, `discovered`, `ignored` and `whole_tree` (see
+[Units in the cache](#units-in-the-cache)). A stage without `units` is stored
+and reused as a whole (see [The result cache](#the-result-cache)). A `ci-cd`
+from before units refuses a `.ci-cd.json` that sets `units`.
+
+How a stage with units runs:
+
+1. The gate runs `list` and checks its names. The tools of `list` and of
+   `command`, and the stage's `required_tools` and `required_env`, are checked
+   once for the stage. Where both happen depends on `setup`:
+   - **`setup` waits**: the run uses the cache, it is not forced, and no
+     earlier stage (for example a `lint` with no stored pass) has made `setup`
+     run. Both happen before `setup`, which runs only when a unit must run.
+   - **`setup` has run already**: in a forced run, in a run without the cache,
+     and when an earlier stage made it run. Both happen after `setup`.
+   - **`setup` is skipped**: by `{ "skip": "<reason>" }` in `.ci-cd.json`,
+     or by the fast mode's rule when no lockfile changed. Both happen, and
+     `setup` does not run at all.
+
+   A run cannot tell in advance which case it is, so `list` must not need
+   what `setup` makes (see [Units in the cache](#units-in-the-cache)).
+
+2. With the cache, the gate looks up each unit, and a unit with a stored pass
+   does not run (see [Units in the cache](#units-in-the-cache)). The other
+   units run, `concurrency` at a time. Each unit's directory is
+   `<stage>/units/<first 16 hex digits of the SHA-256 of the unit's name>/` in
+   the reports directory, and it is the unit's `CI_CD_UNIT_DIR`.
+3. The gate holds each unit's output back. For a unit that passes, it prints
+   only `ci-cd: unit <name>: pass (<seconds> s)`. For a unit that fails, it
+   prints the line with `fail` and then the unit's whole output, stdout and
+   stderr in the order they came, never mixed with another unit's output.
+4. The rules of a test stage (see
+   [Retry and quarantine](#retry-and-quarantine)) decide each unit, on the
+   unit's own reports: the quarantine rule, the retry rule and the flake rule.
+   Test IDs are taken as for the stage. A unit that fails only on quarantined
+   tests passes. A unit whose command exits 0 but leaves a report missing
+   fails, and gets no rerun; a report that is no regular file of its own
+   inside `CI_CD_UNIT_DIR` counts as missing.
+5. In the full mode, each unit that the retry rule runs again runs once more,
+   after the other units have ended and with no other unit beside it. The
+   second run decides. The first run's directory stays beside it, as
+   `<stage>/units/<hash>.first/`. The fast mode never runs a unit again.
+6. The stage passes when every unit passed or was reused. Its `exit_code` is
+   the exit code of the first unit, in the list's order, that failed, else 0;
+   it is `null` when every unit was reused, and when an error stopped the
+   stage before each unit that had to run had its verdict and no unit
+   failed: for example before a unit ran, or before a unit's second run.
+
+The `coverage` stage reads the coverage report of each unit of this run,
+restored or new. Its
+rule that a report must count a line applies to the reports of the units of
+one stage together, in one `diff-cover` run, `coverage/total-<stage>.json`:
+one unit, such as one test file, may cover no counted line.
+
+A signal to a `gate` or `check` stops every unit command that runs, as it
+stops the one command of any other stage.
+
+In `gate.json`, a stage with units has `units`: one item for each unit that
+`list` named, in the list's order, with `name`, `status` (`pass` or `fail`),
+`cache` (`ran` or `reused`, or `null` for a unit that did not start because
+the stage ended first, for example after an error), `seconds` (both runs
+together, for a unit that ran twice), `saved_seconds` (`null` for a unit that
+ran) and `reran`. The list
+is empty when the stage failed before it had the names. Every other stage has
+`units: null`. The schema does not require `units`, so a `gate.json` from an
+older `ci-cd` stays valid. The run log counts each stage's units that ran and
+that were reused; see [The run log](#the-run-log).
 
 ## Commands
 
@@ -744,7 +1088,7 @@ and the run stores each pass again. `CI_CD_FORCE=1` in the environment does
 the same for an entry point that passes no option, such as a git hook; any
 other value of `CI_CD_FORCE`, also an empty value, is an error. `check`
 takes its options before or after `<commit>`: `check --force <commit>` and
-`check <commit> --force` are the same. A stage that fails
+`check <commit> --force` are the same. A stage or a unit that fails
 against a stored pass is named, and its entry is removed; see
 [The result cache](#the-result-cache).
 
@@ -754,24 +1098,30 @@ entry point. It reads no checkout, so it takes no `--config`, `--target`,
 `--platform` or `--working-directory`:
 
 ```text
-repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved
-app   bl              2           9        412.6              4          351.0
-app   hook            1           2         21.4              4          351.0
+repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved  units ran  units reused
+app   bl              2           9        412.6              4          351.0          3            45
+app   hook            1           2         21.4              4          351.0          0             0
 ```
 
 - `runs`: the records.
 - `stages ran` and `seconds ran`: the stages that ran (a stage with
   `seconds`), of every kind, and the sum of their seconds.
-- `stages reused` and `seconds saved`: the stages with `cache: "reused"`,
-  and the sum of their `saved_seconds`.
+- `stages reused`: the stages with `cache: "reused"`. A stage with units
+  counts only when every unit was reused.
+- `seconds saved`: the sum of the stages' `saved_seconds`. For a stage with
+  units, that is the sum over its reused units, so it counts also when some
+  of its units ran and its `cache` is `ran`.
+- `units ran` and `units reused`: the sums of the records' `units_ran` and
+  `units_reused`. A record without the fields counts 0 for both.
 
 The rows are sorted by repo, then by entry point; the seconds are rounded to
 tenths. `--since` counts only the runs that finished on or after the start of
 that day, in UTC, as `finished` is. `--json` prints the rows as a JSON array
 of `{ "repo", "entry_point", "runs", "stages_ran", "seconds_ran",
-"stages_reused", "seconds_saved" }`. A line that is not JSON, not a record
-by its schema, or a record whose `finished` is no real time (such as month 19
-or February 31) is skipped, and one line on stderr says how many. In the
+"stages_reused", "seconds_saved", "units_ran", "units_reused" }`. A line that
+is not JSON, not a record by its schema, or a record whose `finished` is no
+real time (such as month 19 or February 31) is skipped, and one line on
+stderr says how many. In the
 text table, a control character in a repo or an entry point, such as a line
 break, prints as a `\u` escape, so each row stays one line; `--json` keeps the
 value as it is. With no run

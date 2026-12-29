@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "project": { "name": "gate-v2-units-node" },
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": { "commands": ["true"], "lockfiles": ["package.json"] },
+    "lint": { "skip": "none" },
+    "typecheck": { "skip": "none" },
+    "unit": {
+      "required_tools": ["node", "git"],
+      "units": {
+        "list": "git ls-files -- 'tests/*.test.js'",
+        "command": "NODE_V8_COVERAGE=\"$CI_CD_UNIT_DIR/v8\" node --test --experimental-test-coverage --test-reporter=junit --test-reporter-destination=\"$CI_CD_UNIT_DIR/junit.xml\" --test-reporter=lcov --test-reporter-destination=\"$CI_CD_UNIT_DIR/coverage.lcov\" \"$CI_CD_UNIT\"",
+        "concurrency": 2,
+        "inputs": { "v8_coverage": "v8" },
+        "discovered": ["**/*.js"],
+        "ignored": ["**/*.md"],
+        "whole_tree": []
+      },
+      "reports": { "junit": "junit.xml", "coverage": "coverage.lcov" }
+    },
+    "integration": { "skip": "none" },
+    "e2e": { "skip": "none" },
+    "coverage": { "changed_lines": 70, "floor": 60, "exclude": [] },
+    "vulns": { "fail_on": "high" }
+  }
+}

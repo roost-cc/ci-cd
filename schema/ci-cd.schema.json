@@ -189,8 +189,19 @@
       "type": "string",
       "not": { "pattern": "^\\s*$" }
     },
+    "stage-settings": {
+      "title": "The fields of an action that set how a stage's commands run: their environment, their directory and what they need.",
+      "type": "object",
+      "properties": {
+        "env": { "$ref": "#/$defs/action/properties/env" },
+        "working_directory": { "$ref": "#/$defs/action/properties/working_directory" },
+        "required_tools": { "$ref": "#/$defs/action/properties/required_tools" },
+        "required_env": { "$ref": "#/$defs/action/properties/required_env" }
+      }
+    },
     "stage-fields": {
       "title": "The fields of an action that a stage that runs commands takes. It runs at least one command or helper.",
+      "$ref": "#/$defs/stage-settings",
       "type": "object",
       "properties": {
         "commands": { "$ref": "#/$defs/action/properties/commands", "type": "array", "minItems": 1 },
@@ -199,11 +210,7 @@
           "type": "object",
           "minProperties": 1,
           "additionalProperties": { "type": "array", "minItems": 1 }
-        },
-        "env": { "$ref": "#/$defs/action/properties/env" },
-        "working_directory": { "$ref": "#/$defs/action/properties/working_directory" },
-        "required_tools": { "$ref": "#/$defs/action/properties/required_tools" },
-        "required_env": { "$ref": "#/$defs/action/properties/required_env" }
+        }
       },
       "if": { "not": { "required": ["helpers"] } },
       "then": {
@@ -233,14 +240,17 @@
       }
     },
     "test-stage": {
-      "description": "a test stage takes the fields of a stage that runs commands and its reports, or sets skip to its reason",
-      "$ref": "#/$defs/stage-fields",
+      "description": "a test stage takes its reports and the fields of a stage that runs commands, or units in place of commands and helpers, or sets skip to its reason",
       "type": "object",
       "required": ["reports"],
       "unevaluatedProperties": false,
+      "if": { "required": ["units"] },
+      "then": { "$ref": "#/$defs/unit-stage" },
+      "else": { "$ref": "#/$defs/stage-fields" },
       "properties": {
+        "units": { "$ref": "#/$defs/units" },
         "reports": {
-          "description": "a test stage's reports are junit and coverage, the paths its commands write them to, relative to its working directory",
+          "description": "a test stage's reports are junit and coverage, the paths its commands write them to, relative to its working directory; for a stage with units, one path each inside the unit's CI_CD_UNIT_DIR",
           "type": "object",
           "required": ["junit", "coverage"],
           "additionalProperties": false,
@@ -262,6 +272,86 @@
               "items": { "type": "string", "pattern": "\\.(lcov|info|xml)$" }
             }
           }
+        }
+      }
+    },
+    "unit-stage": {
+      "title": "A test stage with units runs units.command once for each unit, in place of commands and helpers. Its reports are paths inside each unit's directory, CI_CD_UNIT_DIR.",
+      "$ref": "#/$defs/stage-settings",
+      "type": "object",
+      "properties": {
+        "reports": {
+          "type": "object",
+          "properties": {
+            "junit": { "title": "The unit's JUnit report: one path.", "$ref": "#/$defs/unit-path" },
+            "coverage": { "title": "The unit's coverage report: one path.", "$ref": "#/$defs/unit-path" }
+          }
+        }
+      }
+    },
+    "unit-path": {
+      "title": "A path inside a unit's directory, CI_CD_UNIT_DIR: relative, with no . or .. segment, so that it never names the directory itself.",
+      "description": "must be a relative path inside CI_CD_UNIT_DIR, with no . or .. segment",
+      "type": "string",
+      "minLength": 1,
+      "not": { "type": "string", "pattern": "^/|(^|/)\\.\\.?(/|$)" }
+    },
+    "unit-pathspec": {
+      "title": "A git pathspec (with --glob-pathspecs) of files inside the directory of .ci-cd.json: no pathspec magic (a leading :), no leading /, and no .. segment.",
+      "description": "must be a glob inside the directory of .ci-cd.json, with no leading : or /, and no .. segment",
+      "type": "string",
+      "minLength": 1,
+      "not": { "type": "string", "pattern": "^[:/]|(^|/)\\.\\.(/|$)" }
+    },
+    "units": {
+      "title": "The units of a test stage: each one runs as a command of its own.",
+      "description": "units sets list, command, concurrency, inputs, discovered, ignored and whole_tree",
+      "type": "object",
+      "required": ["list", "command", "concurrency", "inputs", "discovered", "ignored", "whole_tree"],
+      "additionalProperties": false,
+      "properties": {
+        "list": {
+          "title": "A shell command, run in the stage's working directory. Each line of its output that is not empty names one unit. The stage fails when it fails, prints no name, or prints a name twice.",
+          "$ref": "#/$defs/text"
+        },
+        "command": {
+          "title": "The shell command of one unit, run in the stage's working directory with CI_CD_UNIT, the unit's name, and CI_CD_UNIT_DIR, a new empty directory for the unit. The unit passes when it exits 0 and leaves both reports, or when the rules of a test stage pass it with both reports, such as when only quarantined tests fail (README Units).",
+          "$ref": "#/$defs/text"
+        },
+        "concurrency": {
+          "title": "How many units run at the same time.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "inputs": {
+          "title": "Where a unit's command leaves the files that the unit read, inside CI_CD_UNIT_DIR: file, an inputs file (ci-cd-inputs/v1), or v8_coverage, a directory of Node's V8 coverage files. Exactly one of them.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "file": { "$ref": "#/$defs/unit-path" },
+            "v8_coverage": {
+              "title": "A directory that the run removes after it has read it, so it is not a report of the unit and holds none: bin/ci validate checks that, which a schema cannot.",
+              "$ref": "#/$defs/unit-path"
+            }
+          }
+        },
+        "discovered": {
+          "title": "Git pathspecs, from the directory of .ci-cd.json: the files that a unit's inputs can name. May be empty.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/unit-pathspec" }
+        },
+        "ignored": {
+          "title": "Git pathspecs, from the directory of .ci-cd.json: the files that no unit reads. May be empty.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/unit-pathspec" }
+        },
+        "whole_tree": {
+          "title": "The names of the units whose inputs are the whole tree. May be empty. The stage fails when it names a unit that list did not print.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
         }
       }
     },

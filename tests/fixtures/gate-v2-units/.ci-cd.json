@@ -1,0 +1,37 @@
+{
+  "version": 2,
+  "project": { "name": "gate-v2-units" },
+  "promotion": "pre-push-gate",
+  "quarantine": "ci/quarantine.json",
+  "stages": {
+    "setup": {
+      "commands": ["echo stage-ran-setup"],
+      "lockfiles": ["deps.lock"]
+    },
+    "lint": { "commands": ["echo stage-ran-lint"] },
+    "typecheck": { "skip": "no type checker: the fixture is plain shell" },
+    "unit": {
+      "units": {
+        "list": "sh units/list.sh",
+        "command": "sh units/unit.sh",
+        "concurrency": 2,
+        "inputs": { "file": "inputs.json" },
+        "discovered": ["tests/**"],
+        "ignored": ["**/*.md"],
+        "whole_tree": ["tests/c.test.sh"]
+      },
+      "reports": { "junit": "junit.xml", "coverage": "coverage.lcov" }
+    },
+    "integration": {
+      "working_directory": "app",
+      "commands": [
+        "echo stage-ran-integration",
+        "mkdir -p out && printf '<testsuites/>\\n' >out/integration.xml && printf 'end_of_record\\n' >out/integration.info"
+      ],
+      "reports": { "junit": "out/integration.xml", "coverage": "out/integration.info" }
+    },
+    "e2e": { "skip": "no browser or CLI flow to drive" },
+    "coverage": { "changed_lines": 70, "floor": 60, "exclude": [] },
+    "vulns": { "fail_on": "high" }
+  }
+}

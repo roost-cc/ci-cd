@@ -26,8 +26,30 @@ function stage(name, fields = {}) {
     cache: null,
     saved_seconds: null,
     from: null,
+    units: null,
     ...fields,
   };
+}
+
+/** A unit of a stage with units in gate.json. */
+function unit(name, cache, seconds, savedSeconds = null) {
+  return { name, status: 'pass', cache, seconds, saved_seconds: savedSeconds, reran: false };
+}
+
+/** A gate.json whose unit stage has units: `a` ran, `b` and `c` were reused. */
+function unitsResult() {
+  return gateResult({
+    stages: [
+      stage('setup', { seconds: 1, exit_code: 0 }),
+      stage('unit', {
+        seconds: 3,
+        exit_code: 0,
+        cache: 'ran',
+        saved_seconds: 7.5,
+        units: [unit('a', 'ran', 3), unit('b', 'reused', 0, 5), unit('c', 'reused', 0, 2.5)],
+      }),
+    ],
+  });
 }
 
 /** A gate.json of a full run that ran setup and lint, and reused unit. */
@@ -61,6 +83,11 @@ function gateResult(fields = {}) {
   };
 }
 
+/** The run record `made` as a ci-cd from before units wrote it: no unit counts. */
+function fromBeforeUnits(made) {
+  return { ...made, stages: made.stages.map(({ units_ran, units_reused, ...rest }) => rest) };
+}
+
 /** A record of `repo` and `entryPoint` that finished at `finished`. */
 function record(repo, entryPoint, finished = '2026-12-20T10:01:00.000Z') {
   return runRecord(gateResult({ entry_point: entryPoint, finished }), repo);
@@ -81,13 +108,98 @@ describe('runRecord', () => {
       verdict: 'pass',
       cache: { status: 'on', reason: null },
       stages: [
-        { name: 'setup', status: 'pass', cache: null, seconds: 2.5, saved_seconds: null },
-        { name: 'lint', status: 'pass', cache: 'ran', seconds: 4, saved_seconds: null },
-        { name: 'unit', status: 'pass', cache: 'reused', seconds: null, saved_seconds: 30.2 },
-        { name: 'e2e', status: 'skip', cache: null, seconds: null, saved_seconds: null },
+        {
+          name: 'setup',
+          status: 'pass',
+          cache: null,
+          seconds: 2.5,
+          saved_seconds: null,
+          units_ran: null,
+          units_reused: null,
+        },
+        {
+          name: 'lint',
+          status: 'pass',
+          cache: 'ran',
+          seconds: 4,
+          saved_seconds: null,
+          units_ran: null,
+          units_reused: null,
+        },
+        {
+          name: 'unit',
+          status: 'pass',
+          cache: 'reused',
+          seconds: null,
+          saved_seconds: 30.2,
+          units_ran: null,
+          units_reused: null,
+        },
+        {
+          name: 'e2e',
+          status: 'skip',
+          cache: null,
+          seconds: null,
+          saved_seconds: null,
+          units_ran: null,
+          units_reused: null,
+        },
       ],
     });
     assert.deepEqual(await validateRunRecord(made), []);
+  });
+
+  test('counts the units that ran and that were reused of a stage with units', async () => {
+    const made = runRecord(unitsResult(), 'app', ['unit']);
+    assert.deepEqual(made.stages, [
+      {
+        name: 'setup',
+        status: 'pass',
+        cache: null,
+        seconds: 1,
+        saved_seconds: null,
+        units_ran: null,
+        units_reused: null,
+      },
+      {
+        name: 'unit',
+        status: 'pass',
+        cache: 'ran',
+        seconds: 3,
+        saved_seconds: 7.5,
+        units_ran: 1,
+        units_reused: 2,
+      },
+    ]);
+    assert.deepEqual(await validateRunRecord(made), []);
+  });
+
+  test('of a stage that failed before it had its list of units, counts 0 and 0', () => {
+    const made = runRecord(gateResult({ stages: [stage('unit', { status: 'fail', units: [] })] }), 'app', ['unit']);
+    assert.equal(made.stages[0].units_ran, 0);
+    assert.equal(made.stages[0].units_reused, 0);
+  });
+
+  test('of a stage with units that did not start, counts 0 and 0; a stage without units has null', async () => {
+    const stages = [stage('unit', { status: 'not_run', units: null }), stage('integration', { status: 'not_run' })];
+    const made = runRecord(gateResult({ stages }), 'app', ['unit']);
+    assert.deepEqual(
+      made.stages.map((each) => [each.name, each.units_ran, each.units_reused]),
+      [
+        ['unit', 0, 0],
+        ['integration', null, null],
+      ],
+    );
+    assert.deepEqual(await validateRunRecord(made), []);
+  });
+
+  test('its schema accepts a record from before units, and refuses a count that is no whole number', async () => {
+    const made = runRecord(gateResult(), 'app');
+    assert.deepEqual(await validateRunRecord(fromBeforeUnits(made)), []);
+    for (const count of [-1, 1.5, '1']) {
+      const bad = { ...made, stages: [{ ...made.stages[0], units_ran: count }] };
+      assert.notDeepEqual(await validateRunRecord(bad), [], JSON.stringify(count));
+    }
   });
 
   test('of a failed run with no commit and the cache off', async () => {
@@ -245,8 +357,18 @@ describe('totals', () => {
   ];
 
   test('adds up the runs, the stages that ran and were reused, and their seconds, for each repo and entry point', () => {
+    const counts = { units_ran: 0, units_reused: 0 };
     assert.deepEqual(totals(records), [
-      { repo: 'a', entry_point: 'bl', runs: 1, stages_ran: 2, seconds_ran: 6.5, stages_reused: 1, seconds_saved: 30.2 },
+      {
+        repo: 'a',
+        entry_point: 'bl',
+        runs: 1,
+        stages_ran: 2,
+        seconds_ran: 6.5,
+        stages_reused: 1,
+        seconds_saved: 30.2,
+        ...counts,
+      },
       {
         repo: 'a',
         entry_point: 'hook',
@@ -255,6 +377,7 @@ describe('totals', () => {
         seconds_ran: 13,
         stages_reused: 2,
         seconds_saved: 60.4,
+        ...counts,
       },
       {
         repo: 'b',
@@ -264,8 +387,32 @@ describe('totals', () => {
         seconds_ran: 6.5,
         stages_reused: 1,
         seconds_saved: 30.2,
+        ...counts,
       },
     ]);
+  });
+
+  test('adds up the units, and the seconds saved of a stage with units whose cache is ran', () => {
+    const withUnits = runRecord(unitsResult(), 'app', ['unit']);
+    const [row] = totals([withUnits, withUnits]);
+    assert.deepEqual(row, {
+      repo: 'app',
+      entry_point: 'hook',
+      runs: 2,
+      stages_ran: 4,
+      seconds_ran: 8,
+      stages_reused: 0,
+      seconds_saved: 15,
+      units_ran: 2,
+      units_reused: 4,
+    });
+  });
+
+  test('counts a record from before units as 0 units ran and 0 reused', () => {
+    const made = runRecord(unitsResult(), 'app', ['unit']);
+    const [row] = totals([fromBeforeUnits(made), made]);
+    assert.equal(row.units_ran, 1);
+    assert.equal(row.units_reused, 2);
   });
 
   test('with since, counts only the runs that finished at or after it', () => {
@@ -283,11 +430,11 @@ describe('totals', () => {
 
 describe('formatTotals', () => {
   test('prints a header and one aligned line for each row', () => {
-    const rows = totals([record('app', 'hook'), record('bl', 'command')]);
+    const rows = totals([record('app', 'hook'), runRecord(unitsResult(), 'bl', ['unit'])]);
     assert.deepEqual(formatTotals(rows), [
-      'repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved',
-      'app   hook            1           2          6.5              1           30.2',
-      'bl    command         1           2          6.5              1           30.2',
+      'repo  entry point  runs  stages ran  seconds ran  stages reused  seconds saved  units ran  units reused',
+      'app   hook            1           2          6.5              1           30.2          0             0',
+      'bl    hook            1           2            4              0            7.5          1             2',
     ]);
   });
 
