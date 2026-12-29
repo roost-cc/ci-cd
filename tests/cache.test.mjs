@@ -172,6 +172,7 @@ describe('the deployment config', () => {
   // [the case, cache, recorder, the key that the message names]
   const bad = [
     ['no cache block', undefined, null, 'cache'],
+    ['a cache as a list', [CACHE], null, 'cache'],
     ['a missing location', { keep_days: 30, run_log: 'r' }, null, 'cache.location'],
     ['an empty run_log', { location: 'c', keep_days: 30, run_log: '' }, null, 'cache.run_log'],
     ['a missing keep_days', { location: 'c', run_log: 'r' }, null, 'cache.keep_days'],
