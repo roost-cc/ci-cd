@@ -315,7 +315,7 @@
           "$ref": "#/$defs/text"
         },
         "command": {
-          "title": "The shell command of one unit, run in the stage's working directory with CI_CD_UNIT, the unit's name, and CI_CD_UNIT_DIR, a new empty directory for the unit. The unit passes when it exits 0.",
+          "title": "The shell command of one unit, run in the stage's working directory with CI_CD_UNIT, the unit's name, and CI_CD_UNIT_DIR, a new empty directory for the unit. The unit passes when it exits 0 and leaves both reports, or when the rules of a test stage pass it with both reports, such as when only quarantined tests fail (README Units).",
           "$ref": "#/$defs/text"
         },
         "concurrency": {

@@ -513,13 +513,16 @@ when a later run writes the same list: it gets a new name.
    unit's reports are restored into its directory, where its command would
    write them, and the run marks the entry and the list as used. A forced run
    looks up nothing.
-2. **Setup.** When a unit must run, `setup` runs (if it waits) after the
-   lookup and before the stage starts its first unit; its time is not in the
-   stage's `seconds`. When every unit and every stored stage is reused or
-   skipped, `setup` does not run. So `list` and the checks of the stage's tools
-   run before `setup`, and must not need what `setup` makes, such as
-   `node_modules`. When they fail, the stage fails before its first unit, and
-   a `setup` that no other stage needed is skipped with the reason
+2. **Setup.** When a unit must run and `setup` still waits (see
+   [Units](#units), step 1), `setup` runs after the lookup and before the
+   stage starts its first unit; its time is not in the stage's `seconds`.
+   When every unit and every stored stage is reused or skipped, a waiting
+   `setup` does not run. So while `setup` waits, `list` and the checks of the
+   stage's tools run before it; when `setup` is skipped, they run with no
+   `setup` at all. Only when `setup` has run already do they come after it.
+   So they must not need what `setup` makes, such as `node_modules`. When
+   they fail while `setup` waits, the stage fails before its first unit, and a
+   `setup` that no other stage needed is skipped with the reason
    `no stored stage had to run: <stage> failed before its first unit, and each other one was reused or skipped`.
 3. **Store.** After the units ran, the run stores the pass of each unit that
    ran and passed, with its two reports: it reads the unit's inputs, from its
@@ -915,7 +918,8 @@ are each one path:
   working directory, once for each unit, with two more variables:
   `CI_CD_UNIT`, the unit's name, and `CI_CD_UNIT_DIR`, a new, empty directory
   for this unit. The unit passes when the command exits 0 and leaves both
-  reports.
+  reports, or when the rules of a test stage pass it with both reports (step
+  4 below): for example, when only quarantined tests fail.
 - `concurrency` is how many units run at the same time, a whole number above 0.
 - `reports` names the unit's JUnit report and coverage report, as paths inside
   `CI_CD_UNIT_DIR`. `ci validate` refuses an absolute path and a path with a
@@ -951,12 +955,19 @@ How a stage with units runs:
 
 1. The gate runs `list` and checks its names. The tools of `list` and of
    `command`, and the stage's `required_tools` and `required_env`, are checked
-   once for the stage. Both happen before `setup` when `setup` is still
-   waiting: the run uses the cache, it is not forced, and no earlier stage
-   (for example a `lint` with no stored pass) has made `setup` run. Else
-   `setup` has run already. A run cannot tell in advance which case it is, so
-   `list` must not need what `setup` makes (see
-   [Units in the cache](#units-in-the-cache)).
+   once for the stage. Where both happen depends on `setup`:
+   - **`setup` waits**: the run uses the cache, it is not forced, and no
+     earlier stage (for example a `lint` with no stored pass) has made `setup`
+     run. Both happen before `setup`, which runs only when a unit must run.
+   - **`setup` has run already**: in a forced run, in a run without the cache,
+     and when an earlier stage made it run. Both happen after `setup`.
+   - **`setup` is skipped**: by `{ "skip": "<reason>" }` in `.ci-cd.json`,
+     or by the fast mode's rule when no lockfile changed. Both happen, and
+     `setup` does not run at all.
+
+   A run cannot tell in advance which case it is, so `list` must not need
+   what `setup` makes (see [Units in the cache](#units-in-the-cache)).
+
 2. With the cache, the gate looks up each unit, and a unit with a stored pass
    does not run (see [Units in the cache](#units-in-the-cache)). The other
    units run, `concurrency` at a time. Each unit's directory is
