@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, readdirSync, readFileSync, realpathSync, watch } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, test } from 'node:test';
@@ -73,7 +73,8 @@ async function problemOf(recorder) {
 // Points os.tmpdir() at a directory of the test for the test's time, and
 // calls `onMarker(path)` with the real path of each file that appears in a
 // directory below it. Each new directory is watched, then read, so no file
-// made right after its directory is missed.
+// made right after its directory is missed. A directory that the recorder
+// already removed is not read.
 function watchMarkers(t, onMarker) {
   const dir = realpathSync(tempDir(t, 'ci-cd-recorder-test-'));
   const before = process.env.TMPDIR;
@@ -81,6 +82,7 @@ function watchMarkers(t, onMarker) {
   const watchers = [];
   const seen = new Set();
   const scan = (sub) => {
+    if (!existsSync(sub)) return;
     for (const name of readdirSync(sub)) {
       const path = join(sub, name);
       if (seen.has(path)) continue;
@@ -189,6 +191,21 @@ describe('openRecorder', () => {
     t.mock.timers.tick(1);
     assert.match((await opening).problem, /within 30 s/);
   });
+
+  test('settle() waits 30 s for a marker when the caller gives no limit', async (t) => {
+    watchMarkers(t, () => {});
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { recorder } = await readyRecorder();
+    let result;
+    const settling = recorder.settle().then((value) => (result = value));
+    t.mock.timers.tick(MARKER_TIMEOUT_MS - 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result, undefined);
+    t.mock.timers.tick(1);
+    await settling;
+    assert.match(result, /marker did not arrive within 30 s/);
+    recorder.close();
+  });
 });
 
 describe('recorder.files', () => {
@@ -269,6 +286,74 @@ describe('recorder.settle', () => {
     child = ready.child;
     assert.match(await ready.recorder.settle(), /lost/);
     ready.recorder.close();
+  });
+
+  test('a marker directory that cannot be made makes the record incomplete', async (t) => {
+    const dir = watchMarkers(t, () => {});
+    process.env.TMPDIR = join(dir, 'missing');
+    const { recorder } = await readyRecorder({ timeouts: { marker: 5 } });
+    const problem = await recorder.settle();
+    assert.match(problem, /a marker could not be made: .*ENOENT/);
+    assert.equal(recorder.problem(), problem);
+    recorder.close();
+  });
+
+  test('a marker file that cannot be made makes the record incomplete', async (t) => {
+    let child;
+    const dir = watchMarkers(t, (path) => write(child, pair(5, path)));
+    const ready = await readyRecorder({ timeouts: { marker: 5 } });
+    child = ready.child;
+    assert.equal(await ready.recorder.settle(), null);
+    const markerDir = join(dir, readdirSync(dir)[0]);
+    chmodSync(markerDir, 0o500);
+    const problem = await ready.recorder.settle();
+    chmodSync(markerDir, 0o700);
+    assert.match(problem, /a marker could not be made: .*EACCES/);
+    assert.equal(ready.recorder.problem(), problem);
+    ready.recorder.close();
+  });
+
+  test('close() while a marker is awaited ends the wait, and the directory is gone', async (t) => {
+    let recorder;
+    const dir = watchMarkers(t, () => recorder.close());
+    ({ recorder } = await readyRecorder());
+    assert.equal(await recorder.settle(), 'the recorder is closed');
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test('close() right after settle() started leaves no directory', async (t) => {
+    const dir = watchMarkers(t, () => {});
+    const { recorder } = await readyRecorder();
+    const settling = recorder.settle();
+    recorder.close();
+    assert.equal(await settling, 'the recorder is closed');
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test('settle() after close() makes no directory', async (t) => {
+    const dir = watchMarkers(t, () => assert.fail('no marker is made after close()'));
+    const { recorder } = await readyRecorder();
+    recorder.close();
+    assert.equal(await recorder.settle(), 'the recorder is closed');
+    assert.equal(recorder.problem(), 'the recorder is closed');
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test('two calls at once each get their own markers, and close() removes the one directory', async (t) => {
+    let child;
+    const markers = [];
+    const dir = watchMarkers(t, (path) => {
+      markers.push(path);
+      write(child, pair(5, path));
+    });
+    const ready = await readyRecorder({ timeouts: { marker: 5000 } });
+    child = ready.child;
+    assert.deepEqual(await Promise.all([ready.recorder.settle(), ready.recorder.settle()]), [null, null]);
+    assert.equal(markers.length, 4);
+    assert.equal(new Set(markers.map((path) => join(path, '..'))).size, 1);
+    assert.equal(ready.recorder.problem(), null);
+    ready.recorder.close();
+    assert.deepEqual(readdirSync(dir), []);
   });
 });
 
