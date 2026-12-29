@@ -2406,9 +2406,9 @@ The tests use the repo's own files and fakes, and these public tools on `PATH`:
 - `pgrep` and `pkill`, for the cases that stop a gate or a check.
 - `yes`, for the case that writes a log of several MB.
 - `systemd-run` and `systemctl`, for the cases that start a command in a
-  systemd user scope. They run only where the machine can start a user scope
-  (`systemd-run --user --scope -- true` exits 0); elsewhere `tests/scope.test.mjs`
-  skips them and names the reason.
+  systemd user scope. They run only where `canScope()` in `lib/scope.mjs`
+  can start a user scope; elsewhere `tests/scope.test.mjs` skips them and
+  names the reason.
 - `mktemp`, `tar`, and GNU `stat`, `date` and `touch` (the suite calls
   `stat -c`, `date -d` and `touch -d`).
 
