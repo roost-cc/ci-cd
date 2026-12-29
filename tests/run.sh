@@ -5191,6 +5191,14 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       assert_contains "$REC_OUT" "${NO_RECORD}the recorder ended before it was recording: sudo: a password is required${AGAIN}"
     fi
 
+    # A recorder that spawn refuses at once (ENOTDIR) costs the record, not the verdict.
+    use_recorder not-a-dir '{"command": ["/etc/passwd/bpftrace"]}'
+    rec_gate 'a gate whose recorder spawn refuses' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+    assert_contains "$REC_OUT" "$NO_RECORD"
+    if [ -n "$SCOPES" ]; then
+      assert_contains "$REC_OUT" "${NO_RECORD}the recorder could not start: spawn ENOTDIR${AGAIN}"
+    fi
+
     if [ -n "$SCOPES" ]; then
       use_recorder fake "{\"command\": [\"node\", \"$FAKE_RECORDER\", \"$FAKE_RECORD\"]}"
       # The first gate with a record runs both units, each in a scope of its

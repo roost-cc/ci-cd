@@ -144,6 +144,21 @@ describe('openRecorder', () => {
     assert.match(problem, /ENOENT/);
   });
 
+  test('resolves to a problem when starting the program throws', async () => {
+    const start = () => {
+      throw new Error('spawn ENOTDIR');
+    };
+    const { problem } = await openRecorder({ command: ['rec'], uid: 1000, root: ROOT, start });
+    assert.equal(problem, 'the recorder could not start: spawn ENOTDIR');
+  });
+
+  test('resolves to a problem for each command that spawn refuses at once or later', async () => {
+    for (const command of [['/nonexistent/bpftrace'], ['/etc/passwd/bpftrace'], ['bpf\u0000trace']]) {
+      const { problem } = await openRecorder({ command, uid: 1000, root: ROOT });
+      assert.match(problem, /^the recorder could not start: /, JSON.stringify(command));
+    }
+  });
+
   test('resolves to a problem with the last line of standard error when the program ends first', async () => {
     const fake = fakeProgram();
     const opening = openRecorder({ command: ['rec'], uid: 1000, root: ROOT, start: fake.start });
