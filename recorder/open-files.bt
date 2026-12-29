@@ -1,0 +1,23 @@
+// The recorder that ci-cd ships: for each file that a process of one user
+// opens, it prints the cgroup number of the process and the full path of the
+// file. Run it as root, as `bpftrace -f json open-files.bt <uid>`: in JSON
+// output each open is one line, {"type":"value","data":[<cgroup>,"<path>"]}.
+//
+// The buffer between the kernel and bpftrace is one buffer for all CPUs, of
+// perf_rb_pages pages. A test run can open hundreds of thousands of files in
+// a few seconds; with 4,096 pages (16 MiB with 4 KiB pages) no test run lost
+// an open. When the buffer is full, bpftrace drops opens and prints a
+// lost_events line, and the gate then does not trust the record.
+config = {
+  perf_rb_pages = 4096;
+}
+
+// security_file_open runs for every open after the kernel resolved the name,
+// so the path is that of the opened file, with every link resolved. The
+// filter by user id ($1, the first argument) in the kernel keeps other
+// users' opens out of the buffer.
+fentry:security_file_open
+/uid == $1/
+{
+  print((cgroup, path(args.file.f_path)));
+}
