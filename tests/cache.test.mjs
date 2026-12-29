@@ -87,17 +87,31 @@ function editEntry(location, key, change) {
   writeFileSync(entryJson, JSON.stringify(entry));
 }
 
+/** The example of the README's paragraph "Deployment config", parsed. */
+function readmeDeployment() {
+  const readme = readFileSync(new URL('README.md', ROOT), 'utf8');
+  return JSON.parse(/\*\*Deployment config\.\*\*[^]*?```json\n([^]*?)```/.exec(readme)[1]);
+}
+
+// A `recorder` value that leaves the key out of the config.
+const NO_RECORDER = Symbol('no recorder');
+
+/** A deployment config; a `cache` of undefined, or NO_RECORDER, leaves that key out. */
+function deployment(cache, recorder) {
+  return {
+    release_age: { file: 'ages.json', key: 'age' },
+    ...(cache === undefined ? {} : { cache }),
+    ...(recorder === NO_RECORDER ? {} : { recorder }),
+  };
+}
+
 describe('the deployment config', () => {
-  /** Writes a config with `cache` and loads it; returns the result or the error. */
-  async function load(t, cache) {
+  /** Writes a config with `cache` and `recorder` and loads it; returns the result or the error. */
+  async function load(t, cache, recorder = null) {
     const dir = tempDir(t);
     writeFileSync(join(dir, 'ages.json'), '{ "age": "7 days" }\n');
-    const config = {
-      release_age: { file: 'ages.json', key: 'age' },
-      ...(cache === undefined ? {} : { cache }),
-    };
     const path = join(dir, 'deployment.json');
-    writeFileSync(path, JSON.stringify(config));
+    writeFileSync(path, JSON.stringify(deployment(cache, recorder)));
     const saved = process.env[DEPLOYMENT_CONFIG_ENV];
     process.env[DEPLOYMENT_CONFIG_ENV] = path;
     try {
@@ -123,19 +137,60 @@ describe('the deployment config', () => {
     });
   });
 
+  const CACHE = { location: 'c', keep_days: 30, run_log: 'r' };
+  const COMMAND = ['sudo', '-n', '/usr/bin/bpftrace', '-f', 'json', '/usr/local/lib/ci-cd/open-files.bt'];
+
+  test('returns a recorder of null as null', async (t) => {
+    const { loaded } = await load(t, CACHE, null);
+    assert.equal(loaded.recorder, null);
+  });
+
+  test("returns a recorder's command line", async (t) => {
+    const { loaded } = await load(t, CACHE, { command: COMMAND });
+    assert.deepEqual(loaded.recorder, { command: COMMAND });
+  });
+
+  test("loads the README's example", async (t) => {
+    const example = readmeDeployment();
+    const { loaded, error } = await load(t, example.cache, example.recorder);
+    assert.equal(error, undefined);
+    assert.deepEqual(loaded.recorder, example.recorder);
+  });
+
+  test('takes a command line of one word', async (t) => {
+    const { loaded } = await load(t, CACHE, { command: ['recorder'] });
+    assert.deepEqual(loaded.recorder, { command: ['recorder'] });
+  });
+
+  // [the case, cache, recorder, the key that the message names]
   const bad = [
-    ['no cache block', undefined, 'cache'],
-    ['a missing location', { keep_days: 30, run_log: 'r' }, 'cache.location'],
-    ['an empty run_log', { location: 'c', keep_days: 30, run_log: '' }, 'cache.run_log'],
-    ['a missing keep_days', { location: 'c', run_log: 'r' }, 'cache.keep_days'],
-    ['a keep_days of 0', { location: 'c', keep_days: 0, run_log: 'r' }, 'cache.keep_days'],
-    ['a fractional keep_days', { location: 'c', keep_days: 1.5, run_log: 'r' }, 'cache.keep_days'],
-    ['a keep_days as text', { location: 'c', keep_days: '30', run_log: 'r' }, 'cache.keep_days'],
-    ['a key the schema does not name', { location: 'c', keep_days: 3, run_log: 'r', keepdays: 1 }, 'cache.keepdays'],
+    ['no cache block', undefined, null, 'cache'],
+    ['a missing location', { keep_days: 30, run_log: 'r' }, null, 'cache.location'],
+    ['an empty run_log', { location: 'c', keep_days: 30, run_log: '' }, null, 'cache.run_log'],
+    ['a missing keep_days', { location: 'c', run_log: 'r' }, null, 'cache.keep_days'],
+    ['a keep_days of 0', { location: 'c', keep_days: 0, run_log: 'r' }, null, 'cache.keep_days'],
+    ['a fractional keep_days', { location: 'c', keep_days: 1.5, run_log: 'r' }, null, 'cache.keep_days'],
+    ['a keep_days as text', { location: 'c', keep_days: '30', run_log: 'r' }, null, 'cache.keep_days'],
+    [
+      'a key the schema does not name',
+      { location: 'c', keep_days: 3, run_log: 'r', keepdays: 1 },
+      null,
+      'cache.keepdays',
+    ],
+    ['no recorder key', CACHE, NO_RECORDER, 'recorder'],
+    ['a recorder of true', CACHE, true, 'recorder'],
+    ['a recorder as text', CACHE, 'sudo bpftrace', 'recorder'],
+    ['a recorder as a list', CACHE, COMMAND, 'recorder'],
+    ['a recorder with no command', CACHE, {}, 'recorder.command'],
+    ['a command as text', CACHE, { command: 'sudo bpftrace' }, 'recorder.command'],
+    ['an empty command', CACHE, { command: [] }, 'recorder.command'],
+    ['a word that is not a string', CACHE, { command: ['sudo', 1] }, 'recorder.command'],
+    ['an empty word', CACHE, { command: ['sudo', ''] }, 'recorder.command'],
+    ['a key beside command', CACHE, { command: COMMAND, user: 1000 }, 'recorder.user'],
   ];
-  for (const [name, cache, key] of bad) {
+  for (const [name, cache, recorder, key] of bad) {
     test(`fails on ${name}, naming the file and the key`, async (t) => {
-      const { path, error } = await load(t, cache);
+      const { path, error } = await load(t, cache, recorder);
       assert.ok(error instanceof RunnerError, `expected a RunnerError, got ${error}`);
       assert.match(error.message, new RegExp(`${path.replaceAll('/', '\\/')}: ${key.replace('.', '\\.')}\\b`));
     });
@@ -143,11 +198,7 @@ describe('the deployment config', () => {
     test(`the schema refuses ${name} too`, async () => {
       const { default: Ajv2020 } = await import('ajv/dist/2020.js');
       const schema = JSON.parse(readFileSync(new URL('schema/ci-cd-deployment.schema.json', ROOT), 'utf8'));
-      const config = {
-        release_age: { file: 'ages.json', key: 'age' },
-        ...(cache === undefined ? {} : { cache }),
-      };
-      assert.equal(new Ajv2020().compile(schema)(config), false);
+      assert.equal(new Ajv2020().compile(schema)(deployment(cache, recorder)), false);
     });
   }
 });
@@ -163,16 +214,26 @@ describe('the deployment schema', () => {
     for (const key of block.required) assert.ok(block.properties[key].description, key);
   });
 
+  test('requires recorder and describes it and its command', () => {
+    assert.ok(schema.required.includes('recorder'));
+    const block = schema.properties.recorder;
+    assert.ok(block.description);
+    assert.deepEqual(block.required, ['command']);
+    assert.equal(block.additionalProperties, false);
+    assert.ok(block.properties.command.description);
+  });
+
   test("the README's example parses and matches the schema", async () => {
     const { default: Ajv2020 } = await import('ajv/dist/2020.js');
     const validate = new Ajv2020().compile(schema);
-    const readme = readFileSync(new URL('README.md', ROOT), 'utf8');
-    const example = /\*\*Deployment config\.\*\*[^]*?```json\n([^]*?)```/.exec(readme)[1];
-    const config = JSON.parse(example);
+    const config = readmeDeployment();
     assert.ok(validate(config), JSON.stringify(validate.errors));
     const { cache, ...withoutCache } = config;
     assert.ok(cache);
     assert.equal(validate(withoutCache), false);
+    const { recorder, ...withoutRecorder } = config;
+    assert.ok(recorder);
+    assert.equal(validate(withoutRecorder), false);
   });
 });
 

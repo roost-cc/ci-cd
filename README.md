@@ -1429,7 +1429,8 @@ names its own JSON file with `CI_CD_DEPLOYMENT_CONFIG`
 {
   "release_age": { "file": "policy.json", "key": "releaseAge" },
   "gate_on_aged_fix": ["Go"],
-  "cache": { "location": "../.cache/ci-cd", "keep_days": 30, "run_log": "../.cache/ci-cd/runs" }
+  "cache": { "location": "../.cache/ci-cd", "keep_days": 30, "run_log": "../.cache/ci-cd/runs" },
+  "recorder": { "command": ["sudo", "-n", "/usr/bin/bpftrace", "-f", "json", "/usr/local/lib/ci-cd/open-files.bt"] }
 }
 ```
 
@@ -1451,6 +1452,19 @@ block, a missing key, an empty path, a bad `keep_days` or a key that the schema
 does not name is an error that names the file and the key: `gate` and `check`
 stop before any stage. How the gate uses the cache is described in
 [The result cache](#the-result-cache).
+
+`recorder` is required too. It names the program that records the files that
+each unit of the gate opens. Its value is one of these:
+
+- `null`: the deployment has no recorder.
+- An object with exactly one key, `command`: the recorder's command line, a
+  list of at least one word, each a string that is not empty. The gate runs it
+  with no shell, and adds its own user id as a decimal number as the last word.
+
+A config with no `recorder` key, with a value of another shape, with no or an
+empty `command`, with a word that is not a string or is empty, or with another
+key beside `command` is an error that names the file and `recorder`. The key is
+required so that a config that forgets it does not run with no record.
 
 `--ages` and `--fix` fail without a config. `bin/ci gate` without one behaves as
 described above, so a contributor with no deployment is not stopped.

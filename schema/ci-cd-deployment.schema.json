@@ -4,7 +4,7 @@
   "title": "ci-cd deployment config",
   "description": "A file a deployment owns, named by CI_CD_DEPLOYMENT_CONFIG. ci-cd holds no release age.",
   "type": "object",
-  "required": ["release_age", "cache"],
+  "required": ["release_age", "cache", "recorder"],
   "additionalProperties": true,
   "properties": {
     "release_age": {
@@ -51,6 +51,21 @@
           "description": "The directory that holds the records of the runs. A relative path starts at this config's directory.",
           "type": "string",
           "minLength": 1
+        }
+      }
+    },
+    "recorder": {
+      "description": "The program that records the files that each unit of `bin/ci gate` opens, or null for a deployment with no recorder. The key must be set.",
+      "type": ["object", "null"],
+      "required": ["command"],
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "The recorder's command line, one word for each item, run with no shell. The gate adds its own user id as the last word.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "examples": [["sudo", "-n", "/usr/bin/bpftrace", "-f", "json", "/usr/local/lib/ci-cd/open-files.bt"]]
         }
       }
     }
