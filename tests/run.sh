@@ -5292,6 +5292,29 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
         no_fake_recorder 'a gate stopped by a signal'
       ) || exit 1
 
+      # Beside a complete record, a unit whose inputs file or V8 coverage has a
+      # problem has no valid inputs: the stage prints the units' own line, and
+      # no line of a missing record. Each change to units/unit.sh, which every
+      # unit opens, runs both units.
+      for shape in 'file: "missing.json"/it wrote no inputs file' 'v8_coverage: "v8"/it wrote no V8 coverage'; do
+        edit_config units-recorder "c.stages.unit.units.inputs = { recorder: true, ${shape%%/*} }"
+        rec_gate "inputs { recorder, ${shape%%/*} }" 'echo "# changed" >>units/unit.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+        assert_contains "$REC_OUT" \
+          "ci-cd: stage unit: no valid inputs from the unit tests/a.test.sh (${shape#*/}), tests/b.test.sh (${shape#*/}): each one is stored under the tree's key, and runs again after any commit"
+        if grep -q '^ci-cd: stage unit: no record' "$REC_OUT"; then fail "a complete record must print no line of a missing record: $(cat "$REC_OUT")"; fi
+        rec_gate "a change after inputs { recorder, ${shape%%/*} }" 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+      done
+
+      # With the record alone, a unit's inputs are only the files that it
+      # opened: a change to data/shared.txt, which only the inputs files name,
+      # reuses both units, and a change to data/a.txt runs a and reuses b.
+      edit_config units-recorder 'c.stages.unit.units.inputs = { recorder: true }'
+      rec_gate 'inputs { recorder } alone' 'echo "# changed" >>units/unit.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+      if grep -q '^ci-cd: stage unit: no ' "$REC_OUT"; then fail "the record alone must give valid inputs: $(cat "$REC_OUT")"; fi
+      rec_gate 'a change to data/shared.txt with the record alone' 'echo changed >>data/shared.txt' 'tests/a.test.sh:reused tests/b.test.sh:reused'
+      rec_gate 'a change to data/a.txt with the record alone' 'echo changed >>data/a.txt' 'tests/a.test.sh:ran tests/b.test.sh:reused'
+      edit_config units-recorder 'c.stages.unit.units.inputs = { recorder: true, file: "inputs.json" }'
+
       # A stage that does not set recorder starts no recorder and no scope.
       rec_gate 'a stage without recorder' 'node -e "
         const fs = require(\"node:fs\"); const c = JSON.parse(fs.readFileSync(\".ci-cd.json\", \"utf8\"));
