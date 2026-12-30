@@ -244,6 +244,22 @@ describe('recorder.files', () => {
     assert.equal(recorder.problem(), null);
     recorder.close();
   });
+
+  // The root as git or the caller may name it: `/`, with a `/` at its end, or
+  // with a space at its end, which is part of the directory's name.
+  for (const [root, inside, outside] of [
+    ['/', '/repo/x', null],
+    ['/work/repo/', '/work/repo/x', '/work/repo-other/x'],
+    ['/work/repo ', '/work/repo /x', '/work/repo/x'],
+  ]) {
+    test(`keeps the opens inside the root ${JSON.stringify(root)}`, async () => {
+      const { child, recorder } = await readyRecorder({ root });
+      write(child, pair(17, inside), ...(outside ? [pair(17, outside)] : []));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(recorder.files('17'), [inside]);
+      recorder.close();
+    });
+  }
 });
 
 describe('recorder.settle', () => {
@@ -293,6 +309,26 @@ describe('recorder.settle', () => {
     assert.equal(recorder.problem(), problem);
     recorder.close();
   });
+
+  test("a marker's pair with a number that is not valid makes the record incomplete", async (t) => {
+    let child;
+    watchMarkers(t, (path) => write(child, pair(-1, path)));
+    const ready = await readyRecorder();
+    child = ready.child;
+    assert.match(await ready.recorder.settle(), /not a pair/);
+    ready.recorder.close();
+  });
+
+  for (const stream of ['stdout', 'stderr']) {
+    test(`an error reading the recorder's ${stream} while a marker is awaited ends the wait with it`, async (t) => {
+      let child;
+      watchMarkers(t, () => child[stream].destroy(new Error('read EIO')));
+      const ready = await readyRecorder();
+      child = ready.child;
+      assert.match(await ready.recorder.settle(), /could not be read: read EIO/);
+      ready.recorder.close();
+    });
+  }
 
   test('a problem while a marker is awaited ends the wait with it', async (t) => {
     let child;
@@ -379,6 +415,16 @@ describe('an incomplete record', () => {
     ['a line of another type', JSON.stringify({ type: 'printf', data: '17 /work/repo/a.js\n' }), /not a pair/],
     ['a value that is not a pair', JSON.stringify({ type: 'value', data: [17] }), /not a pair/],
     ['a pair of a string and a string', JSON.stringify({ type: 'value', data: ['17', '/work/repo/a.js'] }), /not a pair/],
+    // A pair whose number or path the record cannot trust, inside the root or not.
+    ['a negative number', pair(-1, `${ROOT}/a.js`), /not a pair/],
+    ['a fractional number', pair(1.5, `${ROOT}/a.js`), /not a pair/],
+    ['a number too large to read exactly', `{"type":"value","data":[9007199254740993,"${ROOT}/a.js"]}`, /not a pair/],
+    ['a number that is not finite', `{"type":"value","data":[1e400,"${ROOT}/a.js"]}`, /not a pair/],
+    ['an empty path', pair(17, ''), /not a pair/],
+    ['a relative path', pair(17, 'a.js'), /not a pair/],
+    ['a path that goes up', pair(17, `${ROOT}/../secret`), /not a pair/],
+    ['a path with a NUL character', pair(17, `${ROOT}/a\u0000b`), /not a pair/],
+    ['a path with an empty part', pair(17, `${ROOT}//a.js`), /not a pair/],
   ];
   for (const [name, line, reason] of cases) {
     test(`begins at ${name}, and stays incomplete`, async (t) => {
@@ -403,6 +449,23 @@ describe('an incomplete record', () => {
     recorder.close();
   });
 
+  for (const stream of ['stdout', 'stderr']) {
+    test(`begins at an error reading the recorder's ${stream}`, async () => {
+      const { child, recorder } = await readyRecorder();
+      child[stream].destroy(new Error('read EIO'));
+      assert.match(await problemOf(recorder), /could not be read: read EIO/);
+      recorder.close();
+    });
+
+    test(`an error reading the recorder's ${stream} before attached_probes resolves to a problem`, async () => {
+      const fake = fakeProgram();
+      const opening = openRecorder({ command: ['rec'], uid: 1000, root: ROOT, start: fake.start });
+      fake.child[stream].destroy(new Error('read EIO'));
+      const opened = await opening;
+      assert.match(opened.problem, /could not be read: read EIO/);
+    });
+  }
+
   test('keeps the first reason', async () => {
     const { child, recorder } = await readyRecorder();
     write(child, JSON.stringify({ type: 'lost_events', count: 1, data: { events: 1 } }), 'junk');
@@ -426,6 +489,23 @@ describe('recorder.close', () => {
     assert.ok(child.stdout.destroyed);
     assert.ok(child.stderr.destroyed);
     assert.ok(child.unrefs > 0);
+    assert.ok(!existsSync(markerDir));
+  });
+
+  test('a marker directory that close() cannot remove stays for the next close()', async (t) => {
+    let child;
+    watchMarkers(t, (path) => write(child, pair(5, path)));
+    const ready = await readyRecorder();
+    child = ready.child;
+    assert.equal(await ready.recorder.settle(), null);
+    // The directory holds the markers; with no write access, none can go.
+    const markerDir = realpathSync(join(process.env.TMPDIR, readdirSync(process.env.TMPDIR)[0]));
+    chmodSync(markerDir, 0o500);
+    ready.recorder.close();
+    assert.ok(existsSync(markerDir));
+    assert.ok(child.stdout.destroyed);
+    chmodSync(markerDir, 0o700);
+    ready.recorder.close();
     assert.ok(!existsSync(markerDir));
   });
 
