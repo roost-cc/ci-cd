@@ -4,11 +4,10 @@
 // canScope() is ok, so the suite passes on a machine with no user systemd.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
-import { canScope, SCOPE_FLAGS, scopeName, spawnInScope, stopScopes } from '../lib/scope.mjs';
+import { canScope, runId, SCOPE_FLAGS, scopeName, spawnInScope, stopScopes } from '../lib/scope.mjs';
 import { alive } from './alive.mjs';
 import { tempDir } from './temp-dir.mjs';
 
@@ -18,11 +17,6 @@ async function needsScope(t) {
   const check = await canScope();
   if (!check.ok) t.skip(`no user scope: ${check.why}`);
   return check.ok;
-}
-
-// A run id of 12 random hex digits, as the gate makes one.
-function runId() {
-  return randomBytes(6).toString('hex');
 }
 
 // Runs `command` in the scope `name` and resolves to its exit code, its
@@ -45,6 +39,11 @@ function runInScope(name, command, { cwd = process.cwd(), env = process.env } = 
 describe('scopeName', () => {
   test('names a scope by the run and its count', () => {
     assert.equal(scopeName('0123456789ab', 3), 'ci-cd-0123456789ab-3');
+  });
+
+  test('a run id is 12 hex digits, new each time', () => {
+    assert.match(runId(), /^[0-9a-f]{12}$/);
+    assert.notEqual(runId(), runId());
   });
 });
 
