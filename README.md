@@ -1205,12 +1205,10 @@ checkout of `ci-cd`:
    sudo -n -l /usr/bin/bpftrace -f json /usr/local/lib/ci-cd/open-files.bt "$(id -u)"
    ```
 
-5. Set the deployment config's `recorder` to the command line without the
-   user id, which the gate adds:
-
-   ```json
-   "recorder": { "command": ["sudo", "-n", "/usr/bin/bpftrace", "-f", "json", "/usr/local/lib/ci-cd/open-files.bt"] }
-   ```
+5. Set the deployment config's `recorder` to the command line of step 4
+   after `-l`, with `sudo -n` in front and without the user id, which the gate
+   adds. The example under **Deployment config** in
+   [Fixing findings](#fixing-findings) sets it.
 
 6. Run `sh tests/recorder-live.sh` with `CI_CD_DEPLOYMENT_CONFIG` set to that
    config. It makes a repo from `tests/fixtures/gate-v2-units-recorder`, runs
