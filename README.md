@@ -1079,7 +1079,11 @@ config's `recorder` names the recorder's command line (see
 3. For each file that a process of the user (its last argument) opens, it
    writes `{"type":"value","data":[<cgroup number>,"<absolute path>"]}`. The
    cgroup number is that of the process, as cgroup v2 gives it. The path is
-   that of the opened file with every link resolved.
+   that of the opened file with every link resolved. For a file that has no
+   path, such as a pipe or a socket that a process opens as `/dev/stderr` or
+   `/dev/fd/63`, it writes the name that the kernel gives the file, such as
+   `pipe:[746062241]` or `anon_inode:[eventfd]`: a lowercase word, a colon
+   and text with no `/`. The run skips such an open.
 4. When it lost opens, it writes a line whose `type` is `lost_events`.
 5. It ends when its standard output closes.
 
@@ -1131,14 +1135,15 @@ recorder ends, or writes no `attached_probes` line, within 30 s (a missing
 that point to the end of the run, when the recorder writes a `lost_events`
 line, writes a line that is neither an `attached_probes` line nor an open,
 ends, or when its output cannot be read or a marker does not arrive within
-30 s. An open is a pair of a whole number and an absolute path with no `.`,
-`..` or empty part; another pair is not an open. Then the verdict does not
-change and the run goes on: each unit that passes in a stage that sets
-`recorder` is stored under the key of the whole tree, so it runs again after
-any commit, as every test did before units. The lists of a unit that the
-stage reused go too. For each such stage the run prints one line that names
-the reason, in place of the line that names each unit. When the stage stored
-no pass, the line ends in `no unit is stored`:
+30 s. An open is a pair of a whole number and either an absolute path with no
+`.`, `..` or empty part, or the name of a file that has no path; another pair
+is not an open. Then the verdict does not change and the run goes on: each
+unit that passes in a stage that sets `recorder` is stored under the key of
+the whole tree, so it runs again after any commit, as every test did before
+units. The lists of a unit that the stage reused go too. For each such stage
+the run prints one line that names the reason, in place of the line that
+names each unit. When the stage stored no pass, the line ends in
+`no unit is stored`:
 
 ```text
 ci-cd: stage unit: no record of opened files (the recorder ended before it was recording: sudo: a password is required): each unit is stored under the tree's key, and runs again after any commit

@@ -13,7 +13,9 @@ config = {
 }
 
 // security_file_open runs for every open after the kernel resolved the name,
-// so the path is that of the opened file, with every link resolved. The
+// so the path is that of the opened file, with every link resolved. For a file
+// that has no path, such as a pipe or a socket, path() gives the kernel's name
+// for it, such as pipe:[746062241], and the gate skips that open. The
 // filter by user id ($1, the first argument) in the kernel keeps other
 // users' opens out of the buffer.
 fentry:security_file_open

@@ -6,8 +6,9 @@
 # and coverage.lcov into $CI_CD_UNIT_DIR, with one test that passes.
 #
 # With FAKE_RECORD, the unit appends to that file what a real recorder would
-# write for its opens of units/unit.sh and of its data file: one pair for each,
-# with the number of its own cgroup (tests/fixtures/recorder-tools). It also
+# write for its opens of units/unit.sh, of its data file and of its standard
+# error when that has no path: one pair for each, with the number of its own
+# cgroup (tests/fixtures/recorder-tools). It also
 # appends `<unit> <cgroup path>` to $FAKE_RECORD.units. These variables are for
 # the tests of the gate, and each one acts on the unit that it names:
 #
@@ -34,6 +35,14 @@ if [ -n "${FAKE_RECORD:-}" ]; then
   printf '%s %s\n' "$CI_CD_UNIT" "$cgroup" >>"$FAKE_RECORD.units"
   record units/unit.sh
   record "data/$name.txt"
+  # An open of /dev/stderr when it is a pipe or a socket: a real recorder
+  # writes the name that the kernel gives such a file, such as socket:[N].
+  if [ -n "$number" ]; then
+    nameless=$(readlink /proc/self/fd/2) || nameless=
+    case "$nameless" in
+      *:\[*) printf '{"type":"value","data":[%s,"%s"]}\n' "$number" "$nameless" >>"$FAKE_RECORD" ;;
+    esac
+  fi
   if [ "${FAKE_FAIL_ONCE:-}" = "$CI_CD_UNIT" ] && [ ! -e "$FAKE_RECORD.failed" ]; then
     : >"$FAKE_RECORD.failed"
     record data/b.txt

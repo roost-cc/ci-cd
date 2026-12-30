@@ -5236,8 +5236,11 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       # The first gate with a record runs both units, each in a scope of its
       # own, starts the recorder once and settles the record with two
       # markers. Each unit's list holds the files that it opened and the file
-      # that its inputs file names.
+      # that its inputs file names. Each unit also opened its standard error,
+      # a file with no path, which leaves the record complete.
       rec_gate 'the first gate with a record' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+      grep -q '"\(socket\|pipe\):\[[0-9]*\]"' "$FAKE_RECORD" ||
+        fail "each unit must record the open of its standard error: $(cat "$FAKE_RECORD")"
       test "$(rec_log start)" = 1 || fail "the gate must start the recorder once: $(cat "$FAKE_RECORD.log")"
       test "$(rec_log 'marker .*/ci-cd-recorder-')" = 2 || fail "the gate must settle the record with two markers: $(cat "$FAKE_RECORD.log")"
       test "$(in_scopes)" = 2 || fail "each unit must run in a scope of its own: $(cat "$FAKE_RECORD.units")"

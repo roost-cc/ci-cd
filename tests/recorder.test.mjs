@@ -3,7 +3,7 @@
 // incomplete. A fake program stands in for the recorder: the test writes its
 // output lines and makes it end. No case needs root or bpftrace.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, watch } from 'node:fs';
 import { join } from 'node:path';
@@ -245,6 +245,30 @@ describe('recorder.files', () => {
     recorder.close();
   });
 
+  // A file that has no path, such as a pipe or a socket, is no file of the
+  // checkout: the kernel names it as readlink shows it here, and an open of
+  // /dev/stderr or /dev/fd/63 writes that name.
+  test('skips the opens of a file that has no path, and the record stays complete', async () => {
+    const pipe = execFileSync('sh', ['-c', 'echo | readlink /proc/self/fd/0'], { encoding: 'utf8' }).trim();
+    const socket = execFileSync('sh', ['-c', 'readlink /proc/self/fd/1'], { encoding: 'utf8' }).trim();
+    assert.match(pipe, /^pipe:\[\d+\]$/);
+    assert.match(socket, /^socket:\[\d+\]$/);
+    const { child, recorder } = await readyRecorder();
+    write(
+      child,
+      pair(17, pipe),
+      pair(999, socket),
+      pair(17, 'anon_inode:[eventfd]'),
+      pair(17, 'anon_inode:inotify'),
+      pair(17, `${ROOT}/a.js`),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(recorder.files('17'), [`${ROOT}/a.js`]);
+    assert.deepEqual(recorder.files('999'), []);
+    assert.equal(recorder.problem(), null);
+    recorder.close();
+  });
+
   // The root as git or the caller may name it: `/`, with a `/` at its end, or
   // with a space at its end, which is part of the directory's name.
   for (const [root, inside, outside] of [
@@ -422,6 +446,8 @@ describe('an incomplete record', () => {
     ['a number that is not finite', `{"type":"value","data":[1e400,"${ROOT}/a.js"]}`, /not a pair/],
     ['an empty path', pair(17, ''), /not a pair/],
     ['a relative path', pair(17, 'a.js'), /not a pair/],
+    ['a name of a file with no path, with a number that is not valid', pair(-1, 'pipe:[42]'), /not a pair/],
+    ['a name of a file with no path, with a / in it', pair(17, 'pipe:[42]/a.js'), /not a pair/],
     ['a path that goes up', pair(17, `${ROOT}/../secret`), /not a pair/],
     ['a path with a NUL character', pair(17, `${ROOT}/a\u0000b`), /not a pair/],
     ['a path with an empty part', pair(17, `${ROOT}//a.js`), /not a pair/],
