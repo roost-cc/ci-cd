@@ -19,13 +19,18 @@
 set -eu
 name=${CI_CD_UNIT#tests/}
 name=${name%.test.sh}
-# Appends the pair of the file $1, taken from the working directory.
+# Appends the pair of the file $1, taken from the working directory. A run
+# with no cgroup number, such as a run with no scope on a machine with no
+# cgroup v2, appends none: no recorder reads it.
 record() {
+  if [ -z "$number" ]; then return 0; fi
   printf '{"type":"value","data":[%s,"%s"]}\n' "$number" "$(pwd -P)/$1" >>"$FAKE_RECORD"
 }
 if [ -n "${FAKE_RECORD:-}" ]; then
-  IFS=: read -r _ _ cgroup </proc/self/cgroup
-  number=$(stat -c %i "/sys/fs/cgroup$cgroup")
+  cgroup=
+  number=
+  { IFS=: read -r _ _ cgroup </proc/self/cgroup; } 2>/dev/null || cgroup=
+  if [ -n "$cgroup" ]; then number=$(stat -c %i "/sys/fs/cgroup$cgroup" 2>/dev/null) || number=; fi
   printf '%s %s\n' "$CI_CD_UNIT" "$cgroup" >>"$FAKE_RECORD.units"
   record units/unit.sh
   record "data/$name.txt"
