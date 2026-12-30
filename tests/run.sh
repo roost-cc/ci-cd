@@ -5246,6 +5246,23 @@ printf 'test: a version 2 gate runs its stages in the full and the fast mode\n'
       ) || exit 1
       rec_gate 'a change after b got no number' 'echo "# changed" >>tests/a.test.sh' 'tests/a.test.sh:reused tests/b.test.sh:ran'
 
+      # A unit whose scope cannot start, after the check of the machine passed,
+      # gets the verdict of its command run once with no scope, and has no
+      # valid inputs: here systemd-run fails for b, and b's command never ran in it.
+      mkdir -p "$REC_DIR/scopeless-bin"
+      printf '#!/bin/sh\nif [ "${CI_CD_UNIT:-}" = tests/b.test.sh ]; then echo "Failed to start transient scope unit: Connection timed out" >&2; exit 1; fi\nexec %s "$@"\n' \
+        "$(command -v systemd-run)" >"$REC_DIR/scopeless-bin/systemd-run"
+      chmod +x "$REC_DIR/scopeless-bin/systemd-run"
+      (
+        PATH="$REC_DIR/scopeless-bin:$PATH"
+        rec_gate 'a gate in which b gets no scope' 'echo changed >>data/shared.txt' 'tests/a.test.sh:ran tests/b.test.sh:ran'
+        assert_contains "$REC_OUT" \
+          "ci-cd: stage unit: no valid inputs from the unit tests/b.test.sh (its scope gave no number): each one is stored under the tree's key, and runs again after any commit"
+        assert_json "$RESULT" "r.stages[3].units[1].reran !== true"
+        test "$(grep -c '^tests/b.test.sh ' "$FAKE_RECORD.units")" = 1 || fail "b's command must run once: $(cat "$FAKE_RECORD.units")"
+        test "$(in_scopes)" = 1 || fail "only a's command runs in a scope: $(cat "$FAKE_RECORD.units")"
+      ) || exit 1
+
       # A record that becomes incomplete during the run (the recorder lost an
       # open) keeps the verdict, and each unit runs again after any commit.
       use_recorder losing "{\"command\": [\"node\", \"$FAKE_RECORDER\", \"$FAKE_RECORD\", \"--lose-after-first\"]}"

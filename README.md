@@ -1139,7 +1139,11 @@ ci-cd: stage unit: no record of opened files (the recorder ended before it was r
 
 A unit whose scope gave no number has no valid inputs, for that unit alone:
 the line of the units with no valid inputs names it with `its scope gave no
-number`. `gate.json` and the run log do not say whether a run had a record.
+number`. If such a run also failed, maybe `systemd-run` itself failed and the
+unit's command never ran, so the run does not count: the gate runs the command
+once more with no scope and takes that run's verdict, and a rerun of the unit
+has no scope either. `gate.json` and the run log do not say whether a run had
+a record.
 On macOS, and on any machine without a recorder, a stage that sets `recorder`
 runs every unit after every commit.
 

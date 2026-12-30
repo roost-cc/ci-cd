@@ -1,13 +1,13 @@
 // lib/units.mjs: the pool that runs the units of a stage a few at a time, the
 // classes of a tree's files for the units' keys, and a unit's inputs file.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, test } from 'node:test';
 
 import { validateInputs } from '../lib/schemas.mjs';
-import { inPool, listUnits, readInputsFile, unitFiles } from '../lib/units.mjs';
+import { inPool, listUnits, readInputsFile, runUnit, unitFiles } from '../lib/units.mjs';
 import { git, repo as gitRepo } from './git-repo.mjs';
 import { tempDir } from './temp-dir.mjs';
 
@@ -266,6 +266,48 @@ describe('the inputs file', () => {
     });
     assert.match((await at('bad.json', 'not json')).problem, /^its inputs file is not JSON: /);
     assert.match((await at('invalid.json', '{"schema":"ci-cd-inputs/v1"}')).problem, /^its inputs file is not valid: /);
+  });
+});
+
+describe('runUnit', () => {
+  // Runs one unit with a `run` that gives the results `results` in turn, and
+  // returns the unit's result and the scope of each call of `run`.
+  const runWith = async (t, scope, results) => {
+    const root = realpathSync(tempDir(t, 'ci-cd-run-unit-'));
+    const scopes = [];
+    const run = async (command, vars, options) => {
+      scopes.push(options?.scope);
+      writeFileSync(join(vars.CI_CD_UNIT_DIR, `run-${scopes.length}`), '');
+      return results[scopes.length - 1];
+    };
+    const dir = join(root, 'unit');
+    const result = await runUnit('tests/a.test.sh', dir, { command: 'true' }, run, root, scope);
+    return { result, scopes, files: readdirSync(dir) };
+  };
+
+  test('a scoped run that gave no number and failed runs again with no scope, in a new directory, and that run decides', async (t) => {
+    const { result, scopes, files } = await runWith(t, 'ci-cd-x-1', [
+      { code: 1, output: 'Failed to start transient scope unit\n', scope: null },
+      { code: 0, output: 'ok\n', scope: null },
+    ]);
+    assert.deepEqual(scopes, ['ci-cd-x-1', undefined]);
+    assert.deepEqual(files, ['run-2']);
+    assert.equal(result.code, 0);
+    assert.equal(result.output, 'ok\n');
+    assert.equal(result.scope, null);
+  });
+
+  test('runs the command once when the scoped run gave a number, or exited 0, or had no scope', async (t) => {
+    for (const [scope, first] of [
+      ['ci-cd-x-1', { code: 1, output: '', scope: '42' }],
+      ['ci-cd-x-1', { code: 0, output: '', scope: null }],
+      [undefined, { code: 1, output: '', scope: null }],
+    ]) {
+      const { result, scopes } = await runWith(t, scope, [first]);
+      assert.deepEqual(scopes, [scope]);
+      assert.equal(result.code, first.code);
+      assert.equal(result.scope, first.scope);
+    }
   });
 });
 
