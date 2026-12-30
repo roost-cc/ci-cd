@@ -429,9 +429,11 @@ too. So a commit that adds, deletes or renames a discovered file runs every
 unit: a unit that lists a directory and loads what it finds may read the new
 file, which no stored inputs name. A file that a unit reads and its inputs
 cannot see, such as a file read inside a container or a generated file that
-git ignores, must stay common: keep its sources out of `discovered`. A unit
-that reads discovered files as data, such as a test that scans the source
-files, goes in `units.whole_tree`.
+git ignores, must stay common: keep its sources out of `discovered` and
+`ignored`. A unit that reads discovered files as data, such as a test that
+scans the source files, goes in `units.whole_tree`, unless the stage sets
+`units.inputs.recorder`: the record of opened files sees such reads (see
+[The recorder](#the-recorder)).
 
 For a stage that sets `units.inputs.recorder`, each tracked symbolic link is
 common, whatever `discovered` and `ignored` match. The record of opened files
@@ -500,9 +502,10 @@ fails the stage before its first unit. A unit of `whole_tree`, and a
 unit whose command left no valid inputs (no inputs file, one that the schema
 refuses, no valid V8 coverage, or no valid record of opened files), has the
 key of the whole tree instead, `{ "format": 3, "id", "tree" }`: it runs
-again after any commit. The run
-prints one line for a stage that has a unit with no valid inputs, with each
-such unit and why:
+again after any commit. The run prints one line for a stage that has a unit
+with no valid inputs, with each such unit and why. A stage whose record of
+opened files is missing or incomplete prints one line with the reason
+instead (see [The recorder](#the-recorder)):
 
 ```text
 ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (it wrote no inputs file): each one is stored under the tree's key, and runs again after any commit
@@ -984,8 +987,9 @@ are each one path:
   magic (a leading `:`), a leading `/` and a `..` segment. A file outside the
   directory stays common, whatever the lists match.
 - `whole_tree` lists the units whose inputs are the whole tree, for example a
-  test that reads the source files as data. It may be empty. The stage fails,
-  and no unit runs, when it names a unit that `list` did not print.
+  test that reads the source files as data in a stage without
+  `inputs.recorder` (the record sees such reads). It may be empty. The stage
+  fails, and no unit runs, when it names a unit that `list` did not print.
 
 With a deployment config, the result cache stores a pass for each unit and
 reuses it, by `inputs`, `discovered`, `ignored` and `whole_tree` (see
@@ -1126,18 +1130,23 @@ recorder ends, or writes no `attached_probes` line, within 30 s (a missing
 `bpftrace`, a missing `sudoers` rule). The record becomes incomplete, from
 that point to the end of the run, when the recorder writes a `lost_events`
 line, writes a line that is neither an `attached_probes` line nor an open,
-ends, or when a marker does not arrive within 30 s. Then the verdict does not
+ends, or when its output cannot be read or a marker does not arrive within
+30 s. An open is a pair of a whole number and an absolute path with no `.`,
+`..` or empty part; another pair is not an open. Then the verdict does not
 change and the run goes on: each unit that passes in a stage that sets
 `recorder` is stored under the key of the whole tree, so it runs again after
-any commit, as every test did before units. For each such stage the run
-prints one line that names the reason, in place of the line that names each
-unit:
+any commit, as every test did before units. The lists of a unit that the
+stage reused go too. For each such stage the run prints one line that names
+the reason, in place of the line that names each unit. When the stage stored
+no pass, the line ends in `no unit is stored`:
 
 ```text
 ci-cd: stage unit: no record of opened files (the recorder ended before it was recording: sudo: a password is required): each unit is stored under the tree's key, and runs again after any commit
 ```
 
-A unit whose scope gave no number has no valid inputs, for that unit alone:
+A unit whose scope gave no number (the pipe gave nothing, anything other than
+one decimal number on one line, or a read error) has no valid inputs, for
+that unit alone:
 the line of the units with no valid inputs names it with `its scope gave no
 number`. If such a run also failed, maybe `systemd-run` itself failed and the
 unit's command never ran, so the run does not count: the gate runs the command
