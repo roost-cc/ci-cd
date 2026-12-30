@@ -23,7 +23,7 @@ import { describe, test } from 'node:test';
 import { CACHE_SCHEMA, cacheKey, checkoutTree, isClean, openCache, unitId, unitKey } from '../lib/cache.mjs';
 import { withFileLock } from '../lib/file-lock.mjs';
 import { RunnerError } from '../lib/runner-error.mjs';
-import { SHA256_HEX, validateCacheEntry } from '../lib/schemas.mjs';
+import { DEPLOYMENT_RECORDER_SCHEMA, SHA256_HEX, validateCacheEntry } from '../lib/schemas.mjs';
 import { DAY_MS } from '../lib/time.mjs';
 import { DEPLOYMENT_CONFIG_ENV, loadDeploymentConfig } from '../lib/vulns-fix.mjs';
 import { git, repo as gitRepo } from './git-repo.mjs';
@@ -138,7 +138,9 @@ describe('the deployment config', () => {
   });
 
   const CACHE = { location: 'c', keep_days: 30, run_log: 'r' };
-  const COMMAND = ['sudo', '-n', '/usr/bin/bpftrace', '-f', 'json', '/usr/local/lib/ci-cd/open-files.bt'];
+  const example = readmeDeployment();
+  // The recorder's command line of the README's example.
+  const COMMAND = example.recorder.command;
 
   /** Whether the deployment schema accepts a config with `cache` and `recorder`. */
   async function schemaAccepts(cache, recorder) {
@@ -147,14 +149,12 @@ describe('the deployment config', () => {
     return new Ajv2020().compile(schema)(deployment(cache, recorder));
   }
 
-  const example = readmeDeployment();
   // [the case, cache, recorder]: the loader and the schema both accept each one.
   const good = [
     ['a relative and an absolute path', { location: '../c', keep_days: 30, run_log: '/var/runs' }, null],
     ['a keep_days of 1', { location: 'c', keep_days: 1, run_log: 'r' }, null],
     ['a recorder of null', CACHE, null],
     ['a command line of one word', CACHE, { command: ['recorder'] }],
-    ["a recorder's command line", CACHE, { command: COMMAND }],
     ["the README's example", example.cache, example.recorder],
   ];
   for (const [name, cache, recorder] of good) {
@@ -207,6 +207,15 @@ describe('the deployment config', () => {
       assert.equal(await schemaAccepts(cache, recorder), false);
     });
   }
+
+  test("the schema's type of recorder decides whether the loader takes null", async (t) => {
+    const { type } = DEPLOYMENT_RECORDER_SCHEMA;
+    DEPLOYMENT_RECORDER_SCHEMA.type = 'object';
+    t.after(() => (DEPLOYMENT_RECORDER_SCHEMA.type = type));
+    const { path, error } = await load(t, CACHE, null);
+    assert.ok(error instanceof RunnerError, `expected a RunnerError, got ${error}`);
+    assert.ok(error.message.includes(`${path}: recorder must be an object with command; got null.`), error.message);
+  });
 });
 
 describe('the deployment schema', () => {
