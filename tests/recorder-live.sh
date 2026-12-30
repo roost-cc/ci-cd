@@ -11,6 +11,8 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# The variables of a caller's gate or hook; CI_CD_DEPLOYMENT_CONFIG stays.
+. "$ROOT/tests/isolated-env.sh"
 if [ -z "${CI_CD_DEPLOYMENT_CONFIG:-}" ]; then
   echo 'recorder-live: CI_CD_DEPLOYMENT_CONFIG must name the deployment config of this machine' >&2
   exit 1
