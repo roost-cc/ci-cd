@@ -4,7 +4,8 @@
 // canScope() is ok, so the suite passes on a machine with no user systemd.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import { canScope, runId, SCOPE_FLAGS, scopeName, spawnInScope, stopScopes } from '../lib/scope.mjs';
@@ -105,6 +106,71 @@ describe('spawnInScope', () => {
     const { child, number } = spawnInScope(scopeName(runId(), 1), 'true', { cwd: process.cwd(), env });
     child.on('error', () => {});
     assert.equal(await number, null);
+  });
+
+  // A systemd-run on PATH that writes FAKE_PIPE to descriptor 3 and exits 0.
+  const pipeWriter = (t) => {
+    const dir = tempDir(t, 'ci-cd-pipe-');
+    writeFileSync(join(dir, 'systemd-run'), '#!/bin/sh\nprintf "%s" "$FAKE_PIPE" >&3\n', { mode: 0o755 });
+    return dir;
+  };
+
+  // [what the pipe gives, the number]: only one decimal number on one line is a number.
+  const pipes = [
+    ['nothing', '', null],
+    ['a number and a line break', '123\n', '123'],
+    ['a number', '123', '123'],
+    ['zero', '0\n', '0'],
+    ['a word', 'oops\n', null],
+    ['two numbers on two lines', '12\n34\n', null],
+    ['a word before a number', 'oops\n12\n', null],
+    ['a negative number', '-1\n', null],
+    ['a fraction', '1.5\n', null],
+    ['a leading zero', '0009\n', null],
+    ['a number with a space', ' 12\n', null],
+  ];
+  for (const [name, text, want] of pipes) {
+    test(`the number of a pipe that gives ${name} is ${want}`, async (t) => {
+      const env = { PATH: pipeWriter(t), FAKE_PIPE: text };
+      const { child, number } = spawnInScope(scopeName(runId(), 1), 'true', { cwd: process.cwd(), env });
+      assert.ok(child);
+      assert.equal(await number, want);
+    });
+  }
+
+  test('the number is null when reading the pipe fails', async (t) => {
+    const env = { PATH: pipeWriter(t), FAKE_PIPE: '123\n' };
+    const { child, number } = spawnInScope(scopeName(runId(), 1), 'true', { cwd: process.cwd(), env });
+    child.stdio[3].destroy(new Error('read EIO'));
+    assert.equal(await number, null);
+  });
+});
+
+describe('a scope command that spawn refuses at once', () => {
+  test('canScope says why, spawnInScope gives no child and no number, and stopScopes resolves', async (t) => {
+    // A link to itself makes spawn throw ELOOP at once, where a missing
+    // program comes as an event. canScope keeps its result for the process,
+    // so the case runs in a child process with that PATH.
+    const dir = tempDir(t, 'ci-cd-loop-');
+    for (const name of ['systemd-run', 'systemctl']) symlinkSync(name, join(dir, name));
+    const script = [
+      `import { canScope, spawnInScope, stopScopes } from ${JSON.stringify(new URL('../lib/scope.mjs', import.meta.url).href)};`,
+      'const check = await canScope();',
+      "const scoped = spawnInScope('ci-cd-loop-1', 'true', { cwd: process.cwd(), env: process.env });",
+      'const number = await scoped.number;',
+      "await stopScopes('loop');",
+      'process.stdout.write(JSON.stringify({ check, child: scoped.child, error: scoped.error?.code, number }));',
+    ].join('\n');
+    const printed = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { PATH: dir },
+      encoding: 'utf8',
+    });
+    const { check, child, error, number } = JSON.parse(printed);
+    assert.equal(check.ok, false);
+    assert.match(check.why, /ELOOP/);
+    assert.equal(child, null);
+    assert.equal(error, 'ELOOP');
+    assert.equal(number, null);
   });
 });
 
