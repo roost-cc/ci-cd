@@ -414,8 +414,9 @@ classes, for each stage with units:
 
 1. **Common:** an input of every unit of the stage. The class holds
    `.ci-cd.json`, the quarantine list, the files of `setup.lockfiles`, each
-   tracked file outside the directory of `.ci-cd.json`, and each tracked file
-   that matches neither `discovered` nor `ignored`.
+   tracked file outside the directory of `.ci-cd.json`, each tracked file
+   that matches neither `discovered` nor `ignored`, and, for a stage that sets
+   `units.inputs.recorder`, each tracked symbolic link.
 2. **Discovered:** a file that matches `units.discovered`. It is an input of a
    unit only when the unit's inputs name it. List here the kinds of file that
    the units' inputs can see, for example `**/*.js` for V8 coverage.
@@ -428,9 +429,23 @@ too. So a commit that adds, deletes or renames a discovered file runs every
 unit: a unit that lists a directory and loads what it finds may read the new
 file, which no stored inputs name. A file that a unit reads and its inputs
 cannot see, such as a file read inside a container or a generated file that
-git ignores, must stay common: keep its sources out of `discovered`. A unit
-that reads discovered files as data, such as a test that scans the source
-files, goes in `units.whole_tree`.
+git ignores, must stay common: keep its sources out of `discovered` and
+`ignored`. A unit that reads discovered files as data, such as a test that
+scans the source files, goes in `units.whole_tree`, unless the stage sets
+`units.inputs.recorder`: the record of opened files sees such reads (see
+[The recorder](#the-recorder)).
+
+For a stage that sets `units.inputs.recorder`, each tracked symbolic link is
+common, whatever `discovered` and `ignored` match. The record of opened files
+names the file at the end of a link, never the link, and git keeps a link as
+the name of its target. So a commit that changes where a link points would
+change no recorded input of a unit that read through it, and the run would
+reuse a pass that the new target may break. With the rule, a commit that
+changes, adds or deletes a tracked link runs every unit of the stage. The
+target of a link is an input like any other file: the record names it by its
+own path. A link whose target is outside the checkout leads to a file that is
+no input of any unit. A stage without `recorder` classes a link by its name,
+as any other file.
 
 **The inputs file.** `units.inputs.file` names a JSON file inside
 `CI_CD_UNIT_DIR` that the unit's command writes. Its schema is
@@ -485,10 +500,12 @@ path of the tree is not UTF-8, the run uses no unit cache: it is a cache
 failure, and every unit runs. A name that `list` prints that is not UTF-8
 fails the stage before its first unit. A unit of `whole_tree`, and a
 unit whose command left no valid inputs (no inputs file, one that the schema
-refuses, or no valid V8 coverage), has the key of the whole tree instead,
-`{ "format": 3, "id", "tree" }`: it runs again after any commit. The run
-prints one line for a stage that has a unit with no valid inputs, with each
-such unit and why:
+refuses, no valid V8 coverage, or no valid record of opened files), has the
+key of the whole tree instead, `{ "format": 3, "id", "tree" }`: it runs
+again after any commit. The run prints one line for a stage that has a unit
+with no valid inputs, with each such unit and why. A stage whose record of
+opened files is missing or incomplete prints one line with the reason
+instead (see [The recorder](#the-recorder)):
 
 ```text
 ci-cd: stage unit: no valid inputs from the unit tests/a.test.js (it wrote no inputs file): each one is stored under the tree's key, and runs again after any commit
@@ -525,8 +542,9 @@ when a later run writes the same list: it gets a new name.
    `setup` that no other stage needed is skipped with the reason
    `no stored stage had to run: <stage> failed before its first unit, and each other one was reused or skipped`.
 3. **Store.** After the units ran, the run stores the pass of each unit that
-   ran and passed, with its two reports: it reads the unit's inputs, from its
-   inputs file or from its V8 coverage directory, which it then removes (a
+   ran and passed, with its two reports: it reads the unit's inputs, from the
+   record of opened files (see [The recorder](#the-recorder)) and from its
+   inputs file or its V8 coverage directory, which it then removes (a
    removal that fails is a failure of the cache), writes the list if it is
    new, and stores the pass under the key. Its `entry.json` holds `unit`, the
    unit's name. A unit that left no valid inputs is stored under the tree's
@@ -930,11 +948,31 @@ are each one path:
   directory above it in the run's reports, nor a part of the report's path, may
   be a link. Else the report is missing. A link could break when the run
   removes other files of the unit or moves its reports into place.
-- `inputs` says where the unit's command leaves the files that the unit read,
-  inside `CI_CD_UNIT_DIR`. It has exactly one key: `file`, an inputs file, or
-  `v8_coverage`, a directory of Node's V8 coverage files (`NODE_V8_COVERAGE`).
-  The run removes that directory after it has read it, so `ci validate`
-  refuses a `v8_coverage` that is one of the two reports or a directory that
+- `inputs` names the sources of the files that a unit read. It has three
+  keys: `file`, an inputs file that the unit's command leaves inside
+  `CI_CD_UNIT_DIR`; `v8_coverage`, a directory of Node's V8 coverage files
+  (`NODE_V8_COVERAGE`) that it leaves there; and `recorder`, whose one value
+  is `true`: the unit's inputs include the record of the files that the
+  unit's processes opened. A stage that does not rely on that record leaves
+  `recorder` out. `inputs` sets at least one key, and never both `file` and
+  `v8_coverage`, so it takes one of these forms:
+
+  ```json
+  "inputs": { "file": "inputs.json" }
+  "inputs": { "v8_coverage": "v8" }
+  "inputs": { "recorder": true }
+  "inputs": { "recorder": true, "file": "inputs.json" }
+  "inputs": { "recorder": true, "v8_coverage": "v8" }
+  ```
+
+  With `recorder` and one of the other two keys, the unit's inputs are the
+  files of both sources. `ci validate` refuses an empty `inputs`, `file`
+  beside `v8_coverage`, and a `recorder` that is not `true`. A stage that sets
+  `recorder` counts each tracked symbolic link as common (see
+  [Units in the cache](#units-in-the-cache)). How the run gets the record is
+  in [The recorder](#the-recorder). The run removes the `v8_coverage`
+  directory after it has read it, so `ci validate` refuses a `v8_coverage`
+  that is one of the two reports or a directory that
   holds one. The run reads, and removes, only an inputs file or a directory
   inside `CI_CD_UNIT_DIR` that it reaches with no symbolic link, as for a
   report, and a directory that holds no report; else the unit has no valid
@@ -949,8 +987,9 @@ are each one path:
   magic (a leading `:`), a leading `/` and a `..` segment. A file outside the
   directory stays common, whatever the lists match.
 - `whole_tree` lists the units whose inputs are the whole tree, for example a
-  test that reads the source files as data. It may be empty. The stage fails,
-  and no unit runs, when it names a unit that `list` did not print.
+  test that reads the source files as data in a stage without
+  `inputs.recorder` (the record sees such reads). It may be empty. The stage
+  fails, and no unit runs, when it names a unit that `list` did not print.
 
 With a deployment config, the result cache stores a pass for each unit and
 reuses it, by `inputs`, `discovered`, `ignored` and `whole_tree` (see
@@ -1008,7 +1047,8 @@ one stage together, in one `diff-cover` run, `coverage/total-<stage>.json`:
 one unit, such as one test file, may cover no counted line.
 
 A signal to a `gate` or `check` stops every unit command that runs, as it
-stops the one command of any other stage.
+stops the one command of any other stage. A run with the record of opened
+files then also stops its unit scopes (see [The recorder](#the-recorder)).
 
 In `gate.json`, a stage with units has `units`: one item for each unit that
 `list` named, in the list's order, with `name`, `status` (`pass` or `fail`),
@@ -1020,6 +1060,175 @@ is empty when the stage failed before it had the names. Every other stage has
 `units: null`. The schema does not require `units`, so a `gate.json` from an
 older `ci-cd` stays valid. The run log counts each stage's units that ran and
 that were reused; see [The run log](#the-run-log).
+
+### The recorder
+
+A stage that sets `"recorder": true` in `units.inputs` takes each unit's
+inputs from the **record of opened files**: a program, the **recorder**,
+writes one line for each file that a process opens. So a unit's inputs are
+every tracked file that its processes opened, in any language: a script, a
+data file or a config file, with no list that a person keeps. The deployment
+config's `recorder` names the recorder's command line (see
+[Fixing findings](#fixing-findings), "Deployment config").
+
+**What a recorder does.** Any program can be a recorder if it does this:
+
+1. It writes JSON Lines to standard output, in the shapes that
+   `bpftrace -f json` writes.
+2. When it records, it writes one line whose `type` is `attached_probes`.
+3. For each file that a process of the user (its last argument) opens, it
+   writes `{"type":"value","data":[<cgroup number>,"<absolute path>"]}`. The
+   cgroup number is that of the process, as cgroup v2 gives it. The path is
+   that of the opened file with every link resolved. For a file that has no
+   path, such as a pipe or a socket that a process opens as `/dev/stderr` or
+   `/dev/fd/63`, it writes the name that the kernel gives the file, such as
+   `pipe:[746062241]` or `anon_inode:[eventfd]`: a lowercase word, a colon
+   and text with no `/`. The run skips such an open.
+4. When it lost opens, it writes a line whose `type` is `lost_events`.
+5. It ends when its standard output closes.
+
+**The script that ships.** `recorder/open-files.bt` is a recorder for
+[`bpftrace`](https://github.com/bpftrace/bpftrace) on Linux. It records at the
+kernel function `security_file_open`, for the user id that the gate gives,
+and prints the cgroup number and the resolved path of each open. Its
+comments give the size of its buffer and why. Only root can load it, so the
+gate starts it through `sudo` (see "Install on a machine" below).
+
+**When the recorder runs.** A run starts the recorder at most once, directly
+before the first unit that must run of a stage that sets `recorder`, in a run
+that uses the result cache. A run that reuses every unit starts none, and
+neither does a run with no cache: it stores nothing, so it needs no inputs.
+Before the recorder, the run starts one user scope that runs `true`
+(`canScope()` in `lib/scope.mjs`). Then it starts the recorder's command,
+with its own user id as one more word, no shell and no standard input, and
+waits up to 30 s for the `attached_probes` line. The recorder ends when the
+run ends, also after a signal: the run closes its end of the pipe, and the
+recorder's next write fails.
+
+While the run has a recorder, it starts each run of a unit's command in a
+systemd user scope of its own, a **unit scope**, named
+`ci-cd-<12 hex digits of the run>-<n>`. Every process below the command
+stays in the scope, so the scope's cgroup number ties each open to its unit.
+The command first writes that number to a pipe of the gate, and then runs as
+it would with no scope: with the same environment, working directory and
+output. At the end of each stage that started a unit scope, and when a signal
+stops the run, the run stops the run's scopes
+(`systemctl --user stop 'ci-cd-<run>-*.scope'`), and with them each process
+that a unit left running.
+
+**The record.** From the recorder's first line on, the run keeps, for each
+cgroup number, the paths of the opens inside the top of the checkout. After
+the last unit of the stage has ended, and before the stage stores a pass, the
+run settles the record: it makes a new file with a random name in a temporary
+directory of its own and reads the record until that file's open arrives, and
+then does the same with a second file. A unit's record is the set of paths of
+the scope of its last run: for a unit that ran twice, that of the second run.
+Its inputs are the tracked files of that set, together with the files of its
+inputs file or its V8 coverage when the stage sets one, and they are stored
+as for an inputs file (see [Units in the cache](#units-in-the-cache)).
+
+**No record, and an incomplete record.** The run has no record when the
+deployment config sets `"recorder": null`, when the user scope that runs
+`true` fails (no user systemd, no cgroup v2, no `systemd-run`), and when the
+recorder ends, or writes no `attached_probes` line, within 30 s (a missing
+`bpftrace`, a missing `sudoers` rule). The record becomes incomplete, from
+that point to the end of the run, when the recorder writes a `lost_events`
+line, writes a line that is neither an `attached_probes` line nor an open,
+ends, or when its output cannot be read or a marker does not arrive within
+30 s. An open is a pair of a whole number and either an absolute path with no
+`.`, `..` or empty part, or the name of a file that has no path; another pair
+is not an open. Then the verdict does not change and the run goes on: each
+unit that passes in a stage that sets `recorder` is stored under the key of
+the whole tree, so it runs again after any commit, as every test did before
+units. The lists of a unit that the stage reused go too. For each such stage
+the run prints one line that names the reason, in place of the line that
+names each unit. When the stage stored no pass, the line ends in
+`no unit is stored`:
+
+```text
+ci-cd: stage unit: no record of opened files (the recorder ended before it was recording: sudo: a password is required): each unit is stored under the tree's key, and runs again after any commit
+```
+
+A unit whose scope gave no number (the pipe gave nothing, anything other than
+one decimal number on one line, or a read error) has no valid inputs, for
+that unit alone:
+the line of the units with no valid inputs names it with `its scope gave no
+number`. If such a run also failed, maybe `systemd-run` itself failed and the
+unit's command never ran, so the run does not count: the gate runs the command
+once more with no scope and takes that run's verdict, and a rerun of the unit
+has no scope either. `gate.json` and the run log do not say whether a run had
+a record.
+On macOS, and on any machine without a recorder, a stage that sets `recorder`
+runs every unit after every commit.
+
+**What the record cannot see.** The record names the files that a process of
+the unit's scope opened. It misses:
+
+- A file that a tool uses without opening it. Python, for example, loads a
+  current compiled copy from `__pycache__` and only asks for the source's
+  time. The repo's unit command handles its own tools, for example by
+  compiling the sources first, forced, inside the unit.
+- A file that a process outside the unit's scope reads for the unit: a
+  browser that loads the app over HTTP from a server, a daemon that an earlier
+  step started, a container. A unit that knows such inputs writes them to its
+  inputs file, which adds to the record.
+- A process that moves itself to another cgroup. No common test tool does.
+- A tracked symbolic link: the record names the file at its end, never the
+  link. So for a stage that sets `recorder` each tracked link is common (see
+  [Units in the cache](#units-in-the-cache)). A link whose target is outside
+  the checkout leads to a file that is no input of any unit.
+- What `setup` reads, and the sources of a generated file that git ignores.
+  Keep them common: out of `discovered` and `ignored`.
+
+What is left is caught by a forced run (`ci gate --force`), which runs every
+unit and removes the pass that a failure contradicts, and by a full run with
+no cache, for example on `main`.
+
+**Install on a machine.** The recorder runs as root, so each machine needs
+root once. These steps install `recorder/open-files.bt` for one user, from a
+checkout of `ci-cd`:
+
+1. Install `bpftrace` from the system's packages, and note its path
+   (`command -v bpftrace`; below it is `/usr/bin/bpftrace`).
+2. Put the script in a directory that only root can write, owned by root:
+
+   ```sh
+   sudo install -d -o root -g root -m 0755 /usr/local/lib/ci-cd
+   sudo install -o root -g root -m 0644 recorder/open-files.bt /usr/local/lib/ci-cd/open-files.bt
+   ```
+
+3. Write a `sudoers` rule that names every word of the recorder's command
+   line, with the user's id as the last one, so that `sudo` grants that one
+   line and no other script, user id or option. The rule has no `SETENV`, and
+   the `sudoers` file must not add `BPFTRACE_*` to `env_keep`: `bpftrace`
+   reads its settings from such variables, and `sudo`'s default `env_reset`
+   drops the caller's. Check the rule with `visudo` before it is installed:
+
+   ```sh
+   RULE=$(mktemp)
+   printf '%s ALL=(root) NOPASSWD: /usr/bin/bpftrace -f json /usr/local/lib/ci-cd/open-files.bt %s\n' "$(id -un)" "$(id -u)" >| "$RULE"
+   sudo visudo -cf "$RULE" && sudo install -o root -g root -m 0440 "$RULE" /etc/sudoers.d/ci-cd-recorder
+   rm -f "$RULE"
+   ```
+
+4. Check that the rule grants the command line with no password. It prints
+   the command line:
+
+   ```sh
+   sudo -k
+   sudo -n -l /usr/bin/bpftrace -f json /usr/local/lib/ci-cd/open-files.bt "$(id -u)"
+   ```
+
+5. Set the deployment config's `recorder` to the command line of step 4
+   after `-l`, with `sudo -n` in front and without the user id, which the gate
+   adds. The example under **Deployment config** in
+   [Fixing findings](#fixing-findings) sets it.
+
+6. Run `sh tests/recorder-live.sh` with `CI_CD_DEPLOYMENT_CONFIG` set to that
+   config. It makes a repo from `tests/fixtures/gate-v2-units-recorder`, runs
+   a gate, commits a change to a file that only one unit opens, and runs the
+   gate again. It prints `recorder: ok` when the second gate ran that unit
+   alone, and else exits 1 with the gate's `no record of opened files` line.
 
 ## Commands
 
@@ -1429,7 +1638,8 @@ names its own JSON file with `CI_CD_DEPLOYMENT_CONFIG`
 {
   "release_age": { "file": "policy.json", "key": "releaseAge" },
   "gate_on_aged_fix": ["Go"],
-  "cache": { "location": "../.cache/ci-cd", "keep_days": 30, "run_log": "../.cache/ci-cd/runs" }
+  "cache": { "location": "../.cache/ci-cd", "keep_days": 30, "run_log": "../.cache/ci-cd/runs" },
+  "recorder": { "command": ["sudo", "-n", "/usr/bin/bpftrace", "-f", "json", "/usr/local/lib/ci-cd/open-files.bt"] }
 }
 ```
 
@@ -1451,6 +1661,19 @@ block, a missing key, an empty path, a bad `keep_days` or a key that the schema
 does not name is an error that names the file and the key: `gate` and `check`
 stop before any stage. How the gate uses the cache is described in
 [The result cache](#the-result-cache).
+
+`recorder` is required too. It names the program that records the files that
+each unit of the gate opens. Its value is one of these:
+
+- `null`: the deployment has no recorder.
+- An object with exactly one key, `command`: the recorder's command line, a
+  list of at least one word, each a string that is not empty. The gate runs it
+  with no shell, and adds its own user id as a decimal number as the last word.
+
+A config with no `recorder` key, with a value of another shape, with no or an
+empty `command`, with a word that is not a string or is empty, or with another
+key beside `command` is an error that names the file and `recorder`. The key is
+required so that a config that forgets it does not run with no record.
 
 `--ages` and `--fix` fail without a config. `bin/ci gate` without one behaves as
 described above, so a contributor with no deployment is not stopped.
@@ -2366,8 +2589,11 @@ through `tests/node-test.sh`. It writes a JUnit report and an LCOV report under
 
 - `npm run test:unit` runs the queue tests, `tests/queue/*.test.mjs`, the
   tests of the test runners, `tests/runners.test.mjs`, of the result cache,
-  `tests/cache.test.mjs`, and of the run log, `tests/run-log.test.mjs`, in
-  process. It writes `reports/unit.xml` and `reports/unit.lcov`.
+  `tests/cache.test.mjs`, of the run log, `tests/run-log.test.mjs`, of a
+  test stage's units, `tests/units.test.mjs` and `tests/units-inputs.test.mjs`,
+  of a command in a systemd user scope, `tests/scope.test.mjs`, and of the
+  record of opened files, `tests/recorder.test.mjs`, in process. It writes
+  `reports/unit.xml` and `reports/unit.lcov`.
 - `npm run test:e2e` runs `tests/run.sh`, the suite that drives `bin/ci`
   against the fixture repos, as one `node:test` test (`tests/run.test.mjs`).
   Node counts the coverage of every `bin/ci` child process. It writes
@@ -2389,8 +2615,16 @@ The tests use the repo's own files and fakes, and these public tools on `PATH`:
 - `pnpm`, for the fixture that reads `pnpm config get ci`.
 - `pgrep` and `pkill`, for the cases that stop a gate or a check.
 - `yes`, for the case that writes a log of several MB.
+- `systemd-run` and `systemctl`, for the cases that start a command in a
+  systemd user scope. They run only where `canScope()` in `lib/scope.mjs`
+  can start a user scope; elsewhere `tests/scope.test.mjs` skips them and
+  names the reason, and `tests/run.sh` runs only its cases of a gate with no
+  record of opened files. Those cases of a gate with a record use a fake
+  recorder, `tests/fixtures/recorder-tools/fake-recorder.mjs`, and `setsid`.
 - `mktemp`, `tar`, and GNU `stat`, `date` and `touch` (the suite calls
   `stat -c`, `date -d` and `touch -d`).
 
 The suite fakes every other tool that it calls, such as `osv-scanner`,
-`diff-cover`, `uv`, `gh`, `cosign` and `syft`.
+`diff-cover`, `uv`, `gh`, `cosign` and `syft`, and needs no root and no
+`bpftrace`. `tests/recorder-live.sh` tests the real recorder of a machine and
+is not part of `npm test` (see [The recorder](#the-recorder)).
